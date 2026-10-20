@@ -15,7 +15,7 @@ Read `qa/<feature>/status.json` (absent = start). Continue from the next step, i
    open questions. When the dev says answers are in, run it in Mode B first.
 3. `dev2-workflow:testcase-gen`
 4. `dev2-workflow:testcase-audit` — **checkpoint 2**: stop until the dev approves.
-5. `dev2-workflow:test-run` — **checkpoint 3** (fresh dev DB dump) and any profile checkpoints from `qa/profile.md` happen inside it.
+5. `dev2-workflow:test-run` — ends with **checkpoint 5**: local report preview; stop until the dev has looked at it. **checkpoint 3** (fresh dev DB dump) and any profile checkpoints from `qa/profile.md` happen inside it.
 6. `dev2-workflow:report-deploy`
 
 At every stop, print the **Outputs** block of everything produced so far (conventions), write `status.json` and tell the dev exactly what you are waiting for and how to resume

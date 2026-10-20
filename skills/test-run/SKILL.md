@@ -65,7 +65,17 @@ is under `tests/e2e-playwright/`. Anything else → report it and restore only f
 Obsolete cases → delete their tests. List the changed `tests/e2e-playwright/` files and tell the dev to review the assertions against the
 Expected column and commit them on their branch (do not commit unless the dev asks).
 
-Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
-generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
+## 8. Local report preview (checkpoint 5 — before any deploy)
+- Build the report: `uv run PLUGIN/scripts/run_results.py report $RUN --trace qa/<feature>/trace.json`
+- Serve it **locally only** in the background (videos/traces need http, not file://):
+  `python3 -m http.server <port> --bind 127.0.0.1 --directory $RUN/report` — pick a free port (e.g. 8780+), keep it running.
+- Open `http://127.0.0.1:<port>/` for the dev (the app's browser pane if available) and print the link.
+- **Stop here.** Ask the dev to review the report (NG / Pending / Not test reasons, evidence of a few OK cases). Only when the
+  dev is satisfied, tell them the next step: `/dev2-workflow:report-deploy` (Cloudflare, VFA account, behind Access).
+  Never deploy from this skill.
 
-`status.json` → `{"step": "test-run", "run": "<run dir>"}`. Next: `/dev2-workflow:report-deploy`.
+Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
+local report `report/index.html` + preview URL, generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
+
+`status.json` → `{"step": "test-run", "run": "<run dir>", "waiting_on": "local report review", "preview": "<url>"}`.
+Next (after the dev's OK): `/dev2-workflow:report-deploy`.
