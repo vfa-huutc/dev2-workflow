@@ -68,6 +68,9 @@ def main():
     page = (run / "report/index.html").read_text()
     assert "TC-buy-0004" in page and "evidence/TC-buy-0001/screenshot.png" in page
     assert "evidence/TC-buy-0001/output_s3_qa-hulft_develop_%E4%BE%9D%E9%A0%BC_46B1051-20261120.txt" in page
+    assert "<pre>a,b</pre>" in page and "connectSecApp://x" in page  # text/json evidence is inline, not a download
+    import re as _re
+    assert all(".zip" in a for a in _re.findall(r"<a href='[^']+' download>", page))  # only traces are downloads
     print("ok")
 
 

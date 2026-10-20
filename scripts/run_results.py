@@ -140,8 +140,11 @@ def collect(run_dir, cases_path, meta_path=None):
 
 
 CSS = """
-:root{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#e5e5ea;--ok:#1a7f37;--ng:#cf222e;--fl:#9a6700;--nt:#6e6e73;--pd:#8250df}
-@media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--mut:#9a9a9f;--line:#2c2c2e}}
+:root{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#e5e5ea;--ok:#1a7f37;--ng:#cf222e;--fl:#9a6700;--nt:#6e6e73;--pd:#8250df;--link:#0969da}
+@media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--mut:#9a9a9f;--line:#2c2c2e;--link:#6cb6ff;--ok:#3fb950;--ng:#ff7b72;--fl:#d29922;--pd:#bc8cff}}
+a{color:var(--link)}.hint{color:var(--mut);font-size:12px;font-weight:400}
+details.evd{margin:6px 0;padding:6px 10px}details.evd pre{max-height:420px}.evl{margin-top:8px}
+.tw{overflow:auto;max-height:420px}table.db{font:12px/1.4 ui-monospace,Menlo,monospace}table.db th{position:sticky;top:0;background:var(--bg)}
 body{background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,"Hiragino Sans",sans-serif;margin:0 auto;max-width:1100px;padding:16px}
 h1{font-size:20px;margin:0 0 4px}.meta{color:var(--mut);margin-bottom:16px}
 .tiles{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}.tile{border:1px solid var(--line);border-radius:8px;padding:8px 14px;min-width:80px}
@@ -158,20 +161,48 @@ def esc(s):
     return html.escape(str(s or ""))
 
 
-def evidence_html(tc, ev):
-    parts = []
+INLINE_MAX = 200 * 1024  # text evidence up to this size is embedded in the page (no download needed)
+
+
+def db_table(data):
+    """{"sql", "params", "rows"} snapshot -> HTML table."""
+    rows = data.get("rows") or []
+    if not rows:
+        return f"<pre>{esc(data.get('sql'))}</pre><p>(no rows)</p>"
+    cols = list(rows[0].keys())
+    head = "".join(f"<th>{esc(c)}</th>" for c in cols)
+    body = "".join("<tr>" + "".join(f"<td>{esc(r.get(c))}</td>" for c in cols) + "</tr>" for r in rows)
+    return f"<pre>{esc(data.get('sql'))}</pre><div class=tw><table class=db><tr>{head}</tr>{body}</table></div>"
+
+
+def evidence_html(tc, ev, root=None):
+    media, texts, links = [], [], []
     for e in ev:
         label = f"{e['name']} ({e['attempt']})"
         if not e.get("file"):
-            parts.append(f"<div>{esc(label)}: too large, kept locally</div>"); continue
+            links.append(f"<span>{esc(label)}: too large, kept locally</span>"); continue
         src = f"evidence/{quote(tc)}/{quote(e['file'])}"
+        path = root / "evidence" / tc / e["file"] if root else None
         if e["file"].endswith(".webm"):
-            parts.append(f"<div><div>{esc(label)}</div><video controls preload=none src='{src}'></video></div>")
+            media.append(f"<div><div>{esc(label)}</div><video controls preload=none src='{src}'></video></div>")
         elif e["file"].endswith(".png"):
-            parts.append(f"<div><div>{esc(label)}</div><a href='{src}'><img loading=lazy src='{src}'></a></div>")
+            media.append(f"<div><div>{esc(label)}</div><a href='{src}' target=_blank><img loading=lazy src='{src}'></a></div>")
+        elif e["file"].endswith(".zip"):
+            links.append(f"<a href='{src}' download>{esc(label)} ⬇</a> <span class=hint>open with <code>npx playwright show-trace</code></span>")
+        elif path and path.exists() and path.stat().st_size <= INLINE_MAX:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            content = f"<pre>{esc(text) if text else '(empty file — 0 bytes)'}</pre>"
+            if e["file"].endswith(".json"):
+                try:
+                    data = json.loads(text)
+                    content = db_table(data) if isinstance(data, dict) and "rows" in data else f"<pre>{esc(json.dumps(data, ensure_ascii=False, indent=1))}</pre>"
+                except ValueError:
+                    pass
+            texts.append(f"<details class=evd><summary>{esc(label)} <a href='{src}' target=_blank class=hint>raw ↗</a></summary>{content}</details>")
         else:
-            parts.append(f"<div><a href='{src}' download>{esc(label)}</a></div>")
-    return "<div class=ev>" + "".join(parts) + "</div>"
+            links.append(f"<a href='{src}' target=_blank>{esc(label)} ↗</a>")
+    return (f"<div class=ev>{''.join(media)}</div>" if media else "") + "".join(texts) + (
+        f"<div class=evl>{' · '.join(links)}</div>" if links else "")
 
 
 def report(run_dir, trace_path=None):
@@ -191,7 +222,7 @@ def report(run_dir, trace_path=None):
                        f"{esc(c['id'])} — {esc(c['title'])}</summary><h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
                        + (f"<h4>Reason</h4><p>{esc(c['reason'])}</p>" if c.get("reason") else "")
                        + (f"<h4>Actual</h4><pre>{esc(c['actual'])}</pre>" if c.get("actual") else "")
-                       + f"<h4>Evidence</h4>{evidence_html(c['id'], c['evidence'])}</details>")
+                       + f"<h4>Evidence</h4>{evidence_html(c['id'], c['evidence'], run / 'report')}</details>")
     cov = ""
     if trace_path and Path(trace_path).exists():
         items = json.loads(Path(trace_path).read_text())["items"]
