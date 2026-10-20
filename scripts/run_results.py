@@ -214,12 +214,12 @@ def report(run_dir, trace_path=None):
     rows, details = [], []
     for c in cases:
         cls = c["status"].replace(" ", "")
-        rows.append(f"<tr><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'])}</td>"
+        rows.append(f"<tr><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
                     f"<td class='s {cls}'>{esc(c['status'])}</td><td>{esc(c.get('note'))}</td></tr>")
         exps = "".join(f"<li class='{'OK' if e['status'] == 'pass' else 'NG' if e['status'] == 'fail' else 'Nottest'}'>"
                        f"{esc(e['status'])}: {esc(e['text'])}</li>" for e in c["expectations"])
         details.append(f"<details id='{esc(c['id'])}'><summary><span class='s {cls}'>{esc(c['status'])}</span> "
-                       f"{esc(c['id'])} — {esc(c['title'])}</summary><h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
+                       f"{esc(c['id'])} — {esc(c['title'].removeprefix(c['id']).strip())}</summary><h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
                        + (f"<h4>Reason</h4><p>{esc(c['reason'])}</p>" if c.get("reason") else "")
                        + (f"<h4>Actual</h4><pre>{esc(c['actual'])}</pre>" if c.get("actual") else "")
                        + f"<h4>Evidence</h4>{evidence_html(c['id'], c['evidence'], run / 'report')}</details>")

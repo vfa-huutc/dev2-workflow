@@ -25,7 +25,10 @@ export async function query<T = Record<string, unknown>>(text: string, params: R
 /** Query and attach the rows as evidence (e.g. label "db-before" / "db-after"). */
 export async function snapshot(label: string, text: string, params: Record<string, unknown> = {}) {
   const rows = await query(text, params);
-  await test.info().attach(label, { body: JSON.stringify({ sql: text, params, rows }, null, 1), contentType: 'application/json' });
+  // Dates as local wall-clock time (TZ of the run, = the app's), not UTC ISO, so evidence reads like the DB.
+  const local = (_k: string, v: unknown) =>
+    typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(v) ? new Date(v).toLocaleString('sv-SE', { timeZone: process.env.TZ }) : v;
+  await test.info().attach(label, { body: JSON.stringify({ sql: text, params, rows }, local, 1), contentType: 'application/json' });
   return rows;
 }
 
