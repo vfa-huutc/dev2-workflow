@@ -25,7 +25,7 @@ Needs an approved `qa/<feature>/cases.json` (audit checkpoint passed). `RUN` = a
 Run each `config.start.*` in the background; wait until every `config.health_urls` entry responds.
 
 ## 3. Profile checkpoints
-Apply every "Extra checkpoint" in `qa/profile.md` (e.g. connect: dummy-lambda URL for `wolfSessionKey`). Stop if unmet.
+Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an external service that must be set). Stop if unmet.
 
 ## 4. Generate specs → `<tests.repo>/tests/e2e-playwright/specs/<feature>/<group>.pw.ts` (committed later by the dev — see tests-in-repo)
 - One `test()` per non-obsolete case; title = `"<TC id> <small item>"`.

@@ -33,13 +33,13 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 
 First run in a repo: `/dev2-workflow:setup`. Everything goes to a **workspace outside git** (default
 `<repo parent>/dev2-workspace/<repo-name>/`, mapped in `~/.dev2-workflow/projects.json`) — the project repo only gets the Playwright tests in `tests/e2e-playwright/`, which you review and commit
-([docs/tests-in-repo.md](docs/tests-in-repo.md)). It reuses a known **profile** when the project matches one
-(`profiles/connect` = CONNECT webview apps: `id80` + `wolfSessionKey`, `connectSecApp://`), otherwise writes the
-project's own `qa/profile.md` + helpers, and can offer them back as a new profile.
+([docs/tests-in-repo.md](docs/tests-in-repo.md)). It reuses a known **profile** from `profiles/` when the
+project matches one (each profile's `profile.md` says what it covers), otherwise writes the project's own `qa/profile.md` +
+helpers, and can offer them back as a new profile.
 
 Checkpoints (the flow stops and waits for you): screenshots of spec visuals · client/PM answers · audit approval ·
-**latest dev DB dump** (e.g. from Azure) · any extra checkpoint in the project's `qa/profile.md`
-(CONNECT: dummy-lambda URL for `wolfSessionKey`).
+**latest dev DB dump** (or a fresh migrate) · local report preview before deploy · any extra checkpoint in the project's
+`qa/profile.md` (e.g. a stub URL for an external auth service).
 
 ## Cloudflare Access setup (once per Pages project, manual)
 
@@ -69,6 +69,5 @@ tests/                one runnable check per script
 for t in tests/test_*.py; do uv run -q --with openpyxl python -W ignore "$t"; done
 ```
 
-Plugin regression eval (after changing any skill prompt): pick a project with a trusted manual test case file (first one:
-RoboAdvisor), re-run `testcase-gen` + `testcase-audit` on its spec and compare matched / missing / extra cases with that
+Plugin regression eval (after changing any skill prompt): pick a project with a trusted manual test case file, re-run `testcase-gen` + `testcase-audit` on its spec and compare matched / missing / extra cases with that
 file (golden set).

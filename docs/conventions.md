@@ -2,7 +2,7 @@
 
 `PLUGIN` = the plugin root (two directories above any skill's base directory).
 Project-specific knowledge lives in the project (`qa/profile.md`, helpers), never in the plugin's skills.
-Reusable client patterns live in `$PLUGIN/profiles/<name>/` (e.g. `connect`).
+Reusable client patterns live in `$PLUGIN/profiles/<name>/`.
 `WS` = the project's **workspace**, a folder **outside every git repo** that holds dev2-workflow files for one project
 (config, profile, env, local stack, per-feature outputs, runs). The only thing written into a project repo is the
 Playwright test package `<config.tests.repo>/<config.tests.dir>/` (default `tests/e2e-playwright/`), committed with the code —

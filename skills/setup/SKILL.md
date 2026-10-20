@@ -18,12 +18,12 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
 - **Device**: mobile-only guards / user-agent checks / webview bridges (custom URL schemes, `webkit.messageHandlers`, `window.Android…`).
 - **Existing tests**: Cypress/Playwright/Jest e2e — reuse their auth/seed helpers as the source of truth.
 - **Existing manual test cases / specs** in the repo or paths the dev gives (for the checklist and the Excel template).
-- **Known profile**: if it matches `PLUGIN/profiles/<name>/profile.md` (e.g. `connect`: `id80` + `wolfSessionKey`, `connectSecApp://`), propose that profile.
+- **Known profile**: if it matches a `PLUGIN/profiles/<name>/profile.md` (same auth/entry mechanism, bridge, error conventions), propose that profile.
 
 ## 2. Ask the dev only what the code can't answer (one question at a time)
 - Project display name (Cover sheet), and which repos are FE / BE.
 - **Client language** and the languages of client-facing files (Q&A, test case headers), e.g. `ja` + `en`, `en`, `vi`.
-- **Local DB source**: a dev dump (where from, e.g. Azure; format `.bak` / `.sql(.gz)` / `pg_dump`; max age, default 7 days)
+- **Local DB source**: a dev dump (where from, e.g. a cloud backup; format `.bak` / `.sql(.gz)` / `pg_dump`; max age, default 7 days)
   or **migrate** (the command that builds the schema + base seed from scratch).
 - **Batches** (if the project has them): the command to run one batch locally, input/output folders, log location.
 - Test accounts / how to obtain valid credentials or tokens **locally** (never production credentials; never staging).
@@ -47,7 +47,7 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
   `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:9` + `NO_PROXY` for local hosts. Quote values with spaces so the file can be `source`d.
 - Cloud services the app calls (S3, SES, Secrets Manager, queues…): run them in LocalStack (pinned image) and point the SDK at it
   via `AWS_ENDPOINT_URL*` env (no code change); seed buckets/identities/secrets in a `WS/qa/db/*-init` script.
-- `dev2-workflow.config.json` — shape of `PLUGIN/profiles/connect/dev2-workflow.config.json` (copy it for `connect`):
+- `dev2-workflow.config.json` — start from `PLUGIN/templates/project/dev2-workflow.config.json` (a known profile's own config if it has one):
   `project, profile, language{client, docs}, repos, start, app_url, health_urls,
   browser{device, viewport, user_agent, locale, timezone}, db{type, source, compose, container, name, restore | migrate,
   dump_hint, max_age_days}, tests{repo, dir}, testcase_template, testcase_layout, testcase_reference, batch{run, input_dir, output_dir, logs} | null,

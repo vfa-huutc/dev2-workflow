@@ -18,7 +18,7 @@ Read `PLUGIN/docs/conventions.md` first.
    One question per row, one fact per question. Do not ask what the spec already answers.
 2. **Client-language review pass**: re-read every question as a native business reader of `config.language.client`:
    natural, polite register for a client, no word order carried over from the team's language, spec terms copied
-   exactly. Apply any extra rules in `qa/profile.md` (e.g. connect: Japanese keigo). Fix, then:
+   exactly. Apply any extra rules in `qa/profile.md` (e.g. the client's politeness conventions). Fix, then:
 3. `uv run PLUGIN/scripts/qa_xlsx.py write qa/<feature>/qa.json qa/<feature>/QA_<feature>.xlsx --lang <language.docs joined by ,>`
 4. Link `trace.json` items to their Q ids. `status.json` → `{"step": "qa-questions", "waiting_on": "client answers"}`.
 5. Print the **Outputs** block (conventions): `QA_<feature>.xlsx`, `qa.json`.
