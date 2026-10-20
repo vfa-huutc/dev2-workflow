@@ -1,0 +1,35 @@
+---
+name: spec-analyze
+description: Analyze a client spec (Excel, PDF, Word, Markdown, Figma, wiki pages) for one feature into analysis.md + trace.json, flagging images/shapes that need screenshots. Step 1 of dev2-workflow. Use when the user gives a spec file and a feature to test.
+---
+
+# spec-analyze
+
+Read `PLUGIN/docs/conventions.md` first (PLUGIN = two directories above this skill's base directory).
+
+Input: spec path, feature slug (ask if missing), optional sheet names. Resolve WS (conventions); all paths below are
+inside WS. No workspace → tell the dev to run `/dev2-workflow:setup` first and stop.
+
+1. **Set up** `qa/<feature>/spec/`, copy the spec there. Read `qa/profile.md` (project conventions).
+2. **Dump / read the spec** by source:
+   - Excel: `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<file> qa/<feature>/spec/dump`
+   - PDF / images: Read tool, page by page. Word (.docx): the `docx` skill if available, else ask for a PDF export.
+   - Markdown / text: read directly.
+   - Figma: the Figma connector if connected (frames + text), else ask for exported PNG/PDF of each frame.
+   - Wiki / ticket pages (Confluence, Backlog, Redmine…): the matching connector if connected, else ask for a PDF export.
+   Copy every source file into `qa/<feature>/spec/`; record source + version/date in `analysis.md`.
+3. **Pick sheets/pages** for this feature (Excel: from `dump/index.json`): prefer visible sheets with the highest `_vX.Y`;
+   skip `WIP*`, `SheetN`, `*_BỎ`, hidden older versions. Show the list (sheet, version, why) and get the dev's OK.
+4. **Visuals = checkpoint 0.** For every picked sheet with `visuals`, list each (sheet, `from`–`to` range, kind, any text
+   inside the shape). Shape text is spec content too (often notes or open questions) — include it.
+   Ask the dev to screenshot images/flowcharts/charts into `qa/<feature>/spec/images/` named `<sheetNo>_<range>.png`.
+   Read any screenshots provided. Do not analyse an area whose screenshot is missing — mark it.
+5. **Write `analysis.md`**: per spec item `S-<sheetNo>-<nn>` (non-Excel: `S-<pageNo>-<nn>`): title, source ref (sheet + cells),
+   type `UI | API | Batch | Native` (native mobile app screens), flow/steps, inputs & params, DB tables (read/write, keys), branches & conditions, error codes + exact messages,
+   external calls & retries. End with `## Visuals` (each: `image: provided|missing`) and `## Unclear` (raw notes for qa-questions).
+   Quote on-screen text and messages verbatim in the spec's language.
+6. **Write `trace.json`** with every item (`qa`/`tc` empty for now).
+7. Update `qa/<feature>/status.json` → `{"step": "spec-analyze", "waiting_on": "" | "screenshots"}`.
+
+Report: items found by type, visuals provided/missing, next step `/dev2-workflow:qa-questions`.
+End with the **Outputs** block (conventions): `analysis.md`, `trace.json`, `spec/dump/`, `status.json`.

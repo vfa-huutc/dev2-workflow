@@ -1,0 +1,232 @@
+# /// script
+# requires-python = ">=3.10"
+# ///
+"""Turn a Playwright JSON report into results.json + evidence, then into a static HTML report.
+
+  uv run run_results.py collect <run_dir> <cases.json> [--meta meta.json]
+  uv run run_results.py report  <run_dir> [--trace trace.json]
+
+collect reads <run_dir>/pw-report.json, copies evidence to <run_dir>/report/evidence/<TC id>/,
+writes <run_dir>/results.json. Status rules:
+  passed -> OK, failed -> NG, flaky (NG then OK) -> Flaky, skipped -> Not test (reason from notTest()),
+  test title != "<TC id> <small item>" -> Not test (guards against a test carrying the wrong TC id),
+  no test for a case -> Not test, OK but an Expected line has no "EXP: <line>" step -> Not test.
+The expectation-verifier agent may then set a case to Pending (status + reason) in results.json.
+meta.json (optional): {"feature", "round", "dump_date", "commits": {"FE": "...", "BE": "..."}} copied into results.json.
+"""
+import argparse, base64, html, json, re, shutil, subprocess, sys
+from urllib.parse import quote
+from pathlib import Path
+
+TC_ID = re.compile(r"^(TC-[A-Za-z0-9_-]+?-\d{4})\b")
+STATUS = {"expected": "OK", "unexpected": "NG", "flaky": "Flaky", "skipped": "Not test"}
+MAX_BYTES = 25 * 1024 * 1024  # Cloudflare Pages per-file limit
+
+
+def tests(report):
+    def walk(suite):
+        for spec in suite.get("specs", []):
+            for t in spec["tests"]:
+                yield spec["title"], t
+        for s in suite.get("suites", []):
+            yield from walk(s)
+    for s in report.get("suites", []):
+        yield from walk(s)
+
+
+def step_titles(steps):
+    for s in steps or []:
+        yield s["title"], bool(s.get("error"))
+        yield from step_titles(s.get("steps"))
+
+
+def strip_ansi(s):
+    return re.sub(r"\x1b\[[0-9;]*m", "", s or "")
+
+
+def save_attachments(result, dest, prefix):
+    out = []
+    for a in result.get("attachments", []):
+        ctype = a.get("contentType", "")
+        ext = {"video": ".webm", "trace": ".zip", "screenshot": ".png"}.get(a["name"]) or (
+            ".json" if ctype == "application/json" else ".md" if a["name"] == "error-context"
+            else ".txt" if ctype.startswith("text/") and not Path(a["name"]).suffix else "")
+        safe = re.sub(r"[^\w.-]+", "_", a["name"]).strip("_") or "attachment"  # names may hold s3://…/#file paths
+        target = dest / f"{prefix}{safe}{ext}"
+        i = 1
+        while target.exists():
+            target = dest / f"{prefix}{safe}-{i}{ext}"; i += 1
+        if a.get("path") and Path(a["path"]).exists():
+            shutil.copyfile(a["path"], target)
+        elif a.get("body"):
+            target.write_bytes(base64.b64decode(a["body"]))
+        else:
+            continue
+        out.append({"name": a["name"], "file": target.name, "attempt": prefix.rstrip("-") or "final"})
+    return out
+
+
+def shrink(path):
+    """Keep files under the Pages limit: re-encode big videos with ffmpeg, else mark as local-only."""
+    if path.stat().st_size <= MAX_BYTES:
+        return True
+    if path.suffix == ".webm" and shutil.which("ffmpeg"):
+        tmp = path.with_suffix(".small.webm")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-b:v", "300k", str(tmp)], check=False)
+        if tmp.exists() and tmp.stat().st_size <= MAX_BYTES:
+            tmp.replace(path)
+            return True
+        tmp.unlink(missing_ok=True)
+    return False
+
+
+def collect(run_dir, cases_path, meta_path=None):
+    run = Path(run_dir)
+    report = json.loads((run / "pw-report.json").read_text())
+    cases = {c["id"]: c for c in json.loads(Path(cases_path).read_text())["cases"] if not c.get("obsolete")}
+    ev_root = run / "report" / "evidence"
+    ev_root.mkdir(parents=True, exist_ok=True)
+    out = {}
+    for title, t in tests(report):
+        m = TC_ID.match(title)
+        if not m:
+            continue
+        tc = m[1]
+        results = t.get("results", [])
+        final = results[-1] if results else {}
+        status = STATUS.get(t["status"], "NG")
+        dest = ev_root / tc
+        dest.mkdir(exist_ok=True)
+        evidence = []
+        if status == "Flaky" and len(results) > 1:
+            evidence += save_attachments(results[0], dest, "attempt1-")
+        evidence += save_attachments(final, dest, "")
+        for e in evidence:
+            if not shrink(dest / e["file"]):
+                (dest / e["file"]).unlink()
+                e["file"], e["local_only"] = None, True
+        steps = dict(step_titles(final.get("steps")))
+        expected = cases.get(tc, {}).get("expected", [])
+        if isinstance(expected, str):
+            expected = [x.lstrip("- ").strip() for x in expected.split("\n") if x.strip()]
+        exps = [{"text": x, "status": ("fail" if steps[f"EXP: {x}"] else "pass") if f"EXP: {x}" in steps else "not asserted"}
+                for x in expected]
+        reason = ""
+        if status == "Not test":
+            reason = next((a.get("description", "") for a in t.get("annotations", []) if a["type"] == "not-test"), "skipped")
+        missing = [e["text"] for e in exps if e["status"] == "not asserted"]
+        small = str(cases.get(tc, {}).get("small", "")).strip()
+        if small and title.strip() != f"{tc} {small}":  # wrong TC id on a test = its result belongs to another case
+            status, reason = "Not test", f"test title does not match the case (expected '{tc} {small}')"
+        if status == "OK" and missing:
+            status, reason = "Not test", "expectation not asserted: " + " / ".join(missing)
+        err = strip_ansi((final.get("error") or {}).get("message", ""))
+        out[tc] = {"id": tc, "title": title, "status": status, "reason": reason, "actual": err[:2000],
+                   "expectations": exps, "evidence": evidence,
+                   "note": reason or (err.splitlines()[0][:200] if err else "")}
+    for tc, c in cases.items():
+        out.setdefault(tc, {"id": tc, "title": c.get("small", ""), "status": "Not test", "reason": "no automated test",
+                            "actual": "", "expectations": [], "evidence": [], "note": "no automated test"})
+    meta = json.loads(Path(meta_path).read_text()) if meta_path else {}
+    order = list(cases) + [k for k in out if k not in cases]
+    res = {**meta, "cases": [out[k] for k in order]}
+    (run / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
+    counts = {}
+    for c in res["cases"]:
+        counts[c["status"]] = counts.get(c["status"], 0) + 1
+    print(json.dumps(counts))
+    print(f"results:  {(run / 'results.json').resolve()}")
+    print(f"evidence: {ev_root.resolve()}/<TC id>/")
+
+
+CSS = """
+:root{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#e5e5ea;--ok:#1a7f37;--ng:#cf222e;--fl:#9a6700;--nt:#6e6e73;--pd:#8250df}
+@media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--mut:#9a9a9f;--line:#2c2c2e}}
+body{background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,"Hiragino Sans",sans-serif;margin:0 auto;max-width:1100px;padding:16px}
+h1{font-size:20px;margin:0 0 4px}.meta{color:var(--mut);margin-bottom:16px}
+.tiles{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}.tile{border:1px solid var(--line);border-radius:8px;padding:8px 14px;min-width:80px}
+.tile b{display:block;font-size:22px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+.s{font-weight:600}.OK{color:var(--ok)}.NG{color:var(--ng)}.Flaky{color:var(--fl)}.Not.test,.Nottest{color:var(--nt)}.Pending{color:var(--pd)}
+details{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:8px 12px}summary{cursor:pointer}
+pre{white-space:pre-wrap;background:rgba(127,127,127,.08);padding:8px;border-radius:6px;overflow:auto;max-height:320px}
+video,img{max-width:100%;max-height:600px;border:1px solid var(--line);border-radius:6px}.ev{display:flex;gap:12px;flex-wrap:wrap}
+input{padding:6px 8px;width:100%;max-width:320px;margin-bottom:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+"""
+
+
+def esc(s):
+    return html.escape(str(s or ""))
+
+
+def evidence_html(tc, ev):
+    parts = []
+    for e in ev:
+        label = f"{e['name']} ({e['attempt']})"
+        if not e.get("file"):
+            parts.append(f"<div>{esc(label)}: too large, kept locally</div>"); continue
+        src = f"evidence/{quote(tc)}/{quote(e['file'])}"
+        if e["file"].endswith(".webm"):
+            parts.append(f"<div><div>{esc(label)}</div><video controls preload=none src='{src}'></video></div>")
+        elif e["file"].endswith(".png"):
+            parts.append(f"<div><div>{esc(label)}</div><a href='{src}'><img loading=lazy src='{src}'></a></div>")
+        else:
+            parts.append(f"<div><a href='{src}' download>{esc(label)}</a></div>")
+    return "<div class=ev>" + "".join(parts) + "</div>"
+
+
+def report(run_dir, trace_path=None):
+    run = Path(run_dir)
+    res = json.loads((run / "results.json").read_text())
+    cases = res["cases"]
+    counts = {k: sum(c["status"] == k for c in cases) for k in ("OK", "NG", "Flaky", "Pending", "Not test")}
+    tiles = "".join(f"<div class=tile><span class='s {k.replace(' ', '')}'>{k}</span><b>{v}</b></div>" for k, v in counts.items())
+    rows, details = [], []
+    for c in cases:
+        cls = c["status"].replace(" ", "")
+        rows.append(f"<tr><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'])}</td>"
+                    f"<td class='s {cls}'>{esc(c['status'])}</td><td>{esc(c.get('note'))}</td></tr>")
+        exps = "".join(f"<li class='{'OK' if e['status'] == 'pass' else 'NG' if e['status'] == 'fail' else 'Nottest'}'>"
+                       f"{esc(e['status'])}: {esc(e['text'])}</li>" for e in c["expectations"])
+        details.append(f"<details id='{esc(c['id'])}'><summary><span class='s {cls}'>{esc(c['status'])}</span> "
+                       f"{esc(c['id'])} — {esc(c['title'])}</summary><h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
+                       + (f"<h4>Reason</h4><p>{esc(c['reason'])}</p>" if c.get("reason") else "")
+                       + (f"<h4>Actual</h4><pre>{esc(c['actual'])}</pre>" if c.get("actual") else "")
+                       + f"<h4>Evidence</h4>{evidence_html(c['id'], c['evidence'])}</details>")
+    cov = ""
+    if trace_path and Path(trace_path).exists():
+        items = json.loads(Path(trace_path).read_text())["items"]
+        by_id = {c["id"]: c for c in cases}
+        no_tc = [i for i in items if not i.get("tc")]
+        all_nt = [i for i in items if i.get("tc") and all(by_id.get(t, {}).get("status", "Not test") == "Not test" for t in i["tc"])]
+        assumed = [i for i in items if i.get("assumption_only")]
+        li = lambda xs: "".join(f"<li>{esc(i['id'])} {esc(i.get('title'))}</li>" for i in xs) or "<li>none</li>"
+        cov = (f"<h2>Spec coverage</h2><p>{len(items) - len(no_tc)}/{len(items)} spec items have test cases.</p>"
+               f"<details><summary>No test case ({len(no_tc)})</summary><ul>{li(no_tc)}</ul></details>"
+               f"<details><summary>Covered only by assumption-based cases ({len(assumed)})</summary><ul>{li(assumed)}</ul></details>"
+               f"<details><summary>All cases Not test ({len(all_nt)})</summary><ul>{li(all_nt)}</ul></details>")
+    commits = ", ".join(f"{k} {v}" for k, v in (res.get("commits") or {}).items())
+    meta = " · ".join(x for x in (f"Round {res['round']}" if res.get("round") else "", f"DB dump {res['dump_date']}" if res.get("dump_date") else "",
+                                  commits, res.get("run", run.name)) if x)
+    page = f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>{esc(res.get('feature', 'QA'))} report</title><style>{CSS}</style></head><body>
+<h1>{esc(res.get('feature', 'QA run'))}</h1><div class=meta>{esc(meta)}</div><div class=tiles>{tiles}</div>{cov}
+<h2>Cases</h2><input id=q placeholder="Filter id / status / text"><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Note</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table><h2>Details</h2>{''.join(details)}
+<script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows)r.hidden=!r.textContent.toLowerCase().includes(v)}}</script>
+</body></html>"""
+    (run / "report").mkdir(exist_ok=True)
+    (run / "report" / "index.html").write_text(page, encoding="utf-8")
+    print(f"report:   {(run / 'report' / 'index.html').resolve()}")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("collect"); c.add_argument("run_dir"); c.add_argument("cases"); c.add_argument("--meta")
+    r = sub.add_parser("report"); r.add_argument("run_dir"); r.add_argument("--trace")
+    a = p.parse_args(argv)
+    collect(a.run_dir, a.cases, a.meta) if a.cmd == "collect" else report(a.run_dir, a.trace)
+
+
+if __name__ == "__main__":
+    main()

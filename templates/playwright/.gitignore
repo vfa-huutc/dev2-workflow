@@ -1,0 +1,8 @@
+node_modules/
+.env
+run-local/
+test-results/
+playwright-report/
+
+# keep the lockfile even if the repo ignores npm lockfiles (reproducible npm ci)
+!package-lock.json

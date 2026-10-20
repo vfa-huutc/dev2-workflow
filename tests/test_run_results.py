@@ -1,0 +1,75 @@
+"""Run: uv run python tests/test_run_results.py"""
+import base64, contextlib, io, json, sys, tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import run_results
+
+
+def res(status, steps=(), attachments=(), error=None):
+    r = {"status": status, "steps": [{"title": t, **({"error": {"message": "x"}} if bad else {})} for t, bad in steps],
+         "attachments": list(attachments)}
+    if error:
+        r["error"] = {"message": error}
+    return r
+
+
+def main():
+    d = Path(tempfile.mkdtemp())
+    shot = d / "shot.png"; shot.write_bytes(b"png")
+    body = base64.b64encode(b'["connectSecApp://x"]').decode()
+    report = {"suites": [{"specs": [], "suites": [{"specs": [
+        {"title": "TC-buy-0001 ok", "tests": [{"status": "expected", "annotations": [], "results": [
+            res("passed", [("EXP: Error screen", False), ("EXP: Log CO-990", False)],
+                [{"name": "screenshot", "path": str(shot), "contentType": "image/png"},
+                 {"name": "native-calls", "body": body, "contentType": "application/json"},
+                 {"name": "output s3://qa-hulft/develop/依頼/#46B1051-20261120.txt", "body": base64.b64encode(b"a,b").decode(), "contentType": "text/plain"}])]}]},
+        {"title": "TC-buy-0002 assert missing", "tests": [{"status": "expected", "annotations": [], "results": [
+            res("passed", [("EXP: Error screen", False)])]}]},
+        {"title": "TC-buy-0003 ng", "tests": [{"status": "unexpected", "annotations": [], "results": [
+            res("failed", [("EXP: Error screen", True)], error="\x1b[31mExpected visible\x1b[39m"),
+            res("failed", [("EXP: Error screen", True)], error="\x1b[31mExpected visible\x1b[39m")]}]},
+        {"title": "TC-buy-0004 flaky", "tests": [{"status": "flaky", "annotations": [], "results": [
+            res("failed", [("EXP: Error screen", True)], [{"name": "screenshot", "path": str(shot)}]),
+            res("passed", [("EXP: Error screen", False)], [{"name": "screenshot", "path": str(shot)}])]}]},
+        {"title": "TC-buy-0005 native", "tests": [{"status": "skipped", "annotations": [
+            {"type": "not-test", "description": "needs real native app"}], "results": [{"status": "skipped", "attachments": []}]}]},
+        {"title": "helper self-check", "tests": [{"status": "expected", "annotations": [], "results": [res("passed")]}]},
+    ]}]}]}
+    run = d / "run-1"; run.mkdir()
+    (run / "pw-report.json").write_text(json.dumps(report))
+    cases = {"cases": [{"id": f"TC-buy-000{i}", "small": {1: "ok", 2: "assert missing", 3: "ng", 4: "flaky", 5: "native"}.get(i, f"c{i}"), "expected": ["Error screen", "Log CO-990"] if i in (1, 2) else "- Error screen"}
+                       for i in range(1, 7)] + [{"id": "TC-buy-0009", "obsolete": True}]}
+    (d / "cases.json").write_text(json.dumps(cases))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run, d / "cases.json")
+        run_results.report(run)
+    got = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
+
+    assert got["TC-buy-0001"]["status"] == "OK"
+    files = {e["file"] for e in got["TC-buy-0001"]["evidence"]}
+    assert files == {"screenshot.png", "native-calls.json", "output_s3_qa-hulft_develop_依頼_46B1051-20261120.txt"}, files
+    assert (run / "report/evidence/TC-buy-0001/native-calls.json").read_text() == '["connectSecApp://x"]'
+    assert got["TC-buy-0002"]["status"] == "Not test" and "Log CO-990" in got["TC-buy-0002"]["reason"]
+    assert got["TC-buy-0003"]["status"] == "NG" and got["TC-buy-0003"]["actual"] == "Expected visible"
+    assert got["TC-buy-0003"]["expectations"] == [{"text": "Error screen", "status": "fail"}]
+    assert got["TC-buy-0004"]["status"] == "Flaky"
+    assert [e["file"] for e in got["TC-buy-0004"]["evidence"]] == ["attempt1-screenshot.png", "screenshot.png"]
+    assert got["TC-buy-0005"]["status"] == "Not test" and got["TC-buy-0005"]["reason"] == "needs real native app"
+    assert got["TC-buy-0006"]["reason"] == "no automated test"
+    assert "TC-buy-0009" not in got  # obsolete cases are not reported
+    # a test whose title does not match its case (wrong id) is never trusted
+    report["suites"][0]["suites"][0]["specs"][0]["title"] = "TC-buy-0001 something else"
+    (run / "pw-report.json").write_text(json.dumps(report))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run, d / "cases.json")
+    c1 = next(c for c in json.loads((run / "results.json").read_text())["cases"] if c["id"] == "TC-buy-0001")
+    assert c1["status"] == "Not test" and "does not match" in c1["reason"], c1
+    page = (run / "report/index.html").read_text()
+    assert "TC-buy-0004" in page and "evidence/TC-buy-0001/screenshot.png" in page
+    assert "evidence/TC-buy-0001/output_s3_qa-hulft_develop_%E4%BE%9D%E9%A0%BC_46B1051-20261120.txt" in page
+    print("ok")
+
+
+if __name__ == "__main__":
+    main()

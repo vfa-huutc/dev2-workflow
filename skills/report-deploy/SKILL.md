@@ -1,0 +1,20 @@
+---
+name: report-deploy
+description: Build the HTML report for a test run, write results back into the test case Excel, and deploy the report to Cloudflare Pages on the VFA account behind Cloudflare Access. Step 6 of dev2-workflow.
+---
+
+# report-deploy
+
+Read `PLUGIN/docs/conventions.md` first. Input: the run dir (default: latest `qa/<feature>/run-*`).
+
+1. `uv run PLUGIN/scripts/run_results.py report <run> --trace qa/<feature>/trace.json`
+2. Results → Excel (round from `<run>/meta.json`):
+   `uv run PLUGIN/scripts/tc_xlsx.py results <run>/results.json qa/<feature>/Testcase_<feature>.xlsx --sheet <cases.json sheet> --round <n>`
+   (+ `--layout <config.testcase_layout>` when set)
+   Report `skipped_human` (cells a human already filled — left untouched) and `missing_id`.
+3. Deploy (the dev running this has Cloudflare rights; wrangler must be logged in to the VFA org):
+   `PLUGIN/scripts/deploy.sh <run>/report <config.cloudflare.pages_project> <config.cloudflare.account_id> <run dir name>`
+   - exit 2 → wrong account: tell the dev to `npx wrangler login` with their @vitalify.asia account. Stop.
+   - exit 3 → the URL is reachable without Access: **do not share it**; point the dev to README "Cloudflare Access setup". Stop.
+4. Print: counts per status, the `REPORT_URL`, and the **Outputs** block (local `report/index.html`, Excel with results), and the list of NG / Pending / Not test cases with reasons.
+5. `status.json` → `{"step": "done", "report_url": "…"}`.

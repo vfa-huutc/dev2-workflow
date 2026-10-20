@@ -1,0 +1,98 @@
+# dev2-workflow conventions (read by every skill)
+
+`PLUGIN` = the plugin root (two directories above any skill's base directory).
+Project-specific knowledge lives in the project (`qa/profile.md`, helpers), never in the plugin's skills.
+Reusable client patterns live in `$PLUGIN/profiles/<name>/` (e.g. `connect`).
+`WS` = the project's **workspace**, a folder **outside every git repo** that holds dev2-workflow files for one project
+(config, profile, env, local stack, per-feature outputs, runs). The only thing written into a project repo is the
+Playwright test package `<config.tests.repo>/<config.tests.dir>/` (default `tests/e2e-playwright/`), committed with the code —
+see `docs/tests-in-repo.md`.
+Resolve WS: look up the current repo's absolute path in `~/.dev2-workflow/projects.json` (`{"<repo path>": "<WS path>"}`);
+no entry → run `/dev2-workflow:setup`. Default WS for a new project: `<parent of the repo>/dev2-workspace/<repo-name>/`
+(must not be inside a git work tree — check with `git -C <dir> rev-parse` — else ask the dev for a location).
+Run Python scripts with `uv run $PLUGIN/scripts/<name>.py …` (uv installs openpyxl on the fly).
+
+## Folder layout in WS
+
+```
+dev2-workflow.config.json          # per-project config — written by /dev2-workflow:setup
+qa/profile.md                    # project specifics: auth, extra checkpoints, native bridge, errors, data
+qa/common-cases.md               # project common-case checklist
+qa/docker-compose.db.yml         # local DB for the project's engine
+qa/restore-db.sh                 # only for non-MSSQL DBs: <container> <dump> <db_name> -> fresh restore, prints BACKUP_FINISH_DATE=
+qa/e2e.env                       # env for the repo's tests/e2e-playwright/ tests (found via ~/.dev2-workflow/projects.json)
+
+# in the project repo (committed): <tests.repo>/<tests.dir>/ = tests/e2e-playwright/
+#   package.json · playwright.config.ts · e2e.config.json (browser) · helpers/ · specs/<feature>/*.pw.ts
+qa/<feature>/
+  status.json                    # {"step": "...", "waiting_on": "...", "since": "ISO date", "notes": "..."}
+  spec/                          # input spec copy; spec/images/ = screenshots from the dev
+  spec/dump/                     # spec_xlsx.py output (index.json + sheets/*.txt)
+  analysis.md
+  trace.json
+  QA_<feature>.xlsx  qa.json
+  Testcase_<feature>.xlsx  cases.json
+  audit.md
+  spec-diff-<ver>.md
+  run-<yyyymmdd-hhmm>/           # pw-report.json, results.json, meta.json, report/
+```
+
+`<feature>` is a short kebab-case slug (e.g. `additional-buy`).
+
+## IDs (stable, never renumbered)
+
+- Spec item: `S-<sheetNo>-<nn>` (sheetNo from `spec/dump/index.json`), e.g. `S-06-03`.
+- Question: `Q-001`…
+- Test case: `TC-<feature>-<nnnn>`, e.g. `TC-additional-buy-0012`. New cases take the next free number; changed cases keep theirs; removed cases get `"obsolete": true` (never deleted).
+
+## JSON files (source of truth for the Excel files)
+
+- `cases.json` → `tc_xlsx.py write` → `Testcase_<feature>.xlsx`
+  `{"sheet": "Testcase_<Feature>", "cases": [{"id", "large", "medium", "small", "pre", "data", "steps", "expected": [atomic lines], "trace": "S-06-03; Q-002", "assumption": false, "obsolete": false}]}`
+  `type`: `UI | API | Batch | Native` (from analysis). `expected` is a list of **atomic** expectations (one checkable fact each). The Excel cell joins them as `- line`.
+  `assumption: true` when the case relies on an unanswered question; its trace lists the Q id.
+- `qa.json` → `qa_xlsx.py write` → `QA_<feature>.xlsx` (shape in `qa_xlsx.py` docstring; `question` is `{lang: text}`).
+- `trace.json`: `{"items": [{"id": "S-06-03", "title": "...", "sheet": "...", "ref": "B12:H30", "qa": ["Q-002"], "tc": ["TC-…"], "assumption_only": false}]}`
+- `results.json`: produced by `run_results.py collect`; statuses `OK | NG | Flaky | Pending | Not test`.
+
+## Language and style
+
+- `config.language.client` = the client's language (e.g. `ja`, `en`, `vi`); `config.language.docs` = languages of
+  client-facing files (Q&A questions, test case headers), client language first. Internal notes (`analysis.md`,
+  `audit.md`) are in English.
+- On-screen text, messages and error codes are always copied **verbatim from the spec**, in the spec's language — never translated.
+- Test case wording follows `qa/profile.md` "Test case style" and, when set, the example sheets in `config.testcase_reference`.
+  Numbering (process/step ids) and error codes come from the spec.
+
+## Excel layouts
+
+- Test cases: `tc_xlsx.py` uses the VFA team layout by default. A project with another template sets
+  `config.testcase_template` + `config.testcase_layout` (JSON, shape of `tc_xlsx.py layout`); pass both as
+  `--template` / `--layout` to every `tc_xlsx.py` call. Header language variant: `tc_xlsx.py relabel … --lang en`.
+- Q&A: `qa_xlsx.py write … --lang <config.language.docs joined by ,>`.
+
+## Reporting outputs
+
+Every step ends its reply with an **Outputs** block listing the absolute path of every file or folder it created or
+updated (Excel, JSON, markdown, evidence folder, report, test specs), one per line, so the dev can open them directly:
+
+```
+Outputs
+- Test cases (Excel): /abs/path/qa/<feature>/Testcase_<feature>.xlsx
+- cases.json:         /abs/path/qa/<feature>/cases.json
+- …
+```
+The scripts already print absolute paths — copy them from their output, never retype them.
+
+## Rules that never bend
+
+- Never write into a project repo except `tests.dir` (`tests/e2e-playwright/`). Files the app regenerates at runtime (e.g. Nest `graphql.schema.ts`) are restored by the
+  workspace start script; `git status` of every repo in `config.repos` must be identical before and after a run.
+- Local env must define **every** key of the project's real `.env*` files (unknown ones neutralised), disable notification
+  channels, and route any internet HTTP to a dead proxy (`HTTP(S)_PROXY=http://127.0.0.1:9`, `NO_PROXY` = local hosts).
+
+- Never invent behaviour not in the spec: if unsure, write a question and mark dependent cases `assumption: true`.
+- Never mark OK without an asserted expectation and evidence.
+- Never test against staging or production. Local docker DB only, fresh each run (restored dump, or migrated from scratch).
+- Never deploy outside the VFA Cloudflare account, never share a report URL that failed the Access check.
+- Never overwrite Excel cells a human filled.

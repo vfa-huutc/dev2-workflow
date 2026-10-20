@@ -1,0 +1,6 @@
+{
+  "name": "dev2-workflow",
+  "version": "0.1.0",
+  "description": "Spec → Q&A → test cases → audit → Playwright run → HTML report on Cloudflare (VFA). Reusable across projects.",
+  "author": { "name": "VFA" }
+}

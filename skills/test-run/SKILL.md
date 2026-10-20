@@ -1,0 +1,71 @@
+---
+name: test-run
+description: Run approved test cases as Playwright automation against a freshly restored local DB, collect video/trace/DB evidence, and verify every OK against the Expected result. Step 5 of dev2-workflow.
+---
+
+# test-run
+
+Read `PLUGIN/docs/conventions.md` and the project's `qa/profile.md` first (project-specific auth, checkpoints,
+native bridge, data). Resolve WS (conventions); every path below is inside WS. No workspace → run `/dev2-workflow:setup` first and stop.
+Record `git status --short` of every repo in `config.repos` before starting; check it is unchanged at the end (step 7).
+Needs an approved `qa/<feature>/cases.json` (audit checkpoint passed). `RUN` = absolute path `qa/<feature>/run-<yyyymmdd-hhmm>`.
+
+## 1. Checkpoint 3 — fresh local DB (every run)
+`docker compose -f <config.db.compose> up -d --wait`, then by `config.db.source`:
+- **`dump`**: tell the dev "Download the latest **dev** DB dump (`config.db.dump_hint`) and give me the path."
+  Do not continue until they answer and the file exists. Restore with `config.db.restore`:
+  `builtin:<type>` → `PLUGIN/scripts/restore_<type>.sh <container> <dump> <db.name>` (`mssql`, `mysql`, `postgres`);
+  any other value is a project script path called with the same three args. Read `BACKUP_FINISH_DATE`; older than
+  `config.db.max_age_days` (or `unknown`) → warn and ask the dev to confirm or fetch a newer dump. `dump_date` = that date.
+- **`migrate`**: recreate the DB from scratch (`docker compose … down -v && up -d --wait`), run `config.db.migrate`
+  (migrations + base seed). `dump_date` = `"migrate @ <BE short sha>"`.
+- The dev confirms the BE points at this local DB (never staging/production).
+
+## 2. Start the app
+Run each `config.start.*` in the background; wait until every `config.health_urls` entry responds.
+
+## 3. Profile checkpoints
+Apply every "Extra checkpoint" in `qa/profile.md` (e.g. connect: dummy-lambda URL for `wolfSessionKey`). Stop if unmet.
+
+## 4. Generate specs → `<tests.repo>/tests/e2e-playwright/specs/<feature>/<group>.pw.ts` (committed later by the dev — see tests-in-repo)
+- One `test()` per non-obsolete case; title = `"<TC id> <small item>"`.
+- Every `expected` line wrapped in `expectation('<exact line>', async () => { …assertions… })` (helpers/expect.ts).
+  A line you cannot check automatically → `notTest('<why>')` for the whole case. Never write an expectation with no assertion.
+- Selectors/routes: read the FE router and the screen's source files; prefer `getByRole`/`getByText` with the spec's text.
+  No confident locator → `notTest('locator not found: …')`, never a guess.
+- Data: seed with `query()` from `helpers/db.ts` at the start of the test; `snapshot('db-before', …)` / `snapshot('db-after', …)`
+  for every table the case reads/writes.
+- Auth, invalid-credential variants, native bridge, logs: exactly as `qa/profile.md` says, using the project's helpers.
+- By case `type`:
+  - **UI**: `page` with the configured device; video/trace/screenshot are automatic.
+  - **API**: Playwright `request` fixture; attach request + response bodies with `test.info().attach`.
+  - **Batch**: place input files in `config.batch.input_dir`, run `runCommand(config.batch.run with the batch name)`
+    (helpers/run.ts), `attachFile()` each output file and log (`config.batch.output_dir`, `config.batch.logs`), plus DB snapshots.
+    No `config.batch` → `notTest('batch runner not configured')` and tell the dev to add it via `/dev2-workflow:setup`.
+  - **Native** (native mobile app screens, not a webview): `notTest('native app runner not configured')` unless
+    `qa/profile.md` defines a native runner.
+
+## 5. Run
+`cd <tests.repo>/tests/e2e-playwright && RUN_DIR=$RUN SPEC_DIR=specs/<feature> npx playwright test` (retries=1 → flaky detection).
+If a test fails because **the script** is wrong (bad locator, missing wait, wrong seed), fix the script and re-run that test.
+You may change locators, waits and seed data; you may **never** change an expectation's text or weaken its assertion to make
+it pass. List every script fix in `$RUN/notes.md`. A real app/spec mismatch stays NG.
+
+## 6. Collect
+- Write `$RUN/meta.json`: `{"feature", "round", "dump_date": BACKUP_FINISH_DATE, "commits": {"FE": git short sha, "BE": …}, "run": "<run dir name>"}`
+  (ask the dev which round: 1 = first result block, 2 = second, 3 = 2ND TEST).
+- `uv run PLUGIN/scripts/run_results.py collect $RUN qa/<feature>/cases.json --meta $RUN/meta.json`
+
+## 7. Expectation verifier
+Dispatch the **expectation-verifier** agent with `$RUN/results.json` and `$RUN/report/evidence/`. For each case it marks
+`unconfirmed`, set `status: "Pending"` and `reason` to its explanation in `results.json`. Only verified cases stay OK.
+
+Stop the app processes you started. Compare `git status --short` of every repo with the start: the only allowed difference
+is under `tests/e2e-playwright/`. Anything else → report it and restore only files the app regenerated (never the dev's own changes).
+Obsolete cases → delete their tests. List the changed `tests/e2e-playwright/` files and tell the dev to review the assertions against the
+Expected column and commit them on their branch (do not commit unless the dev asks).
+
+Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
+generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
+
+`status.json` → `{"step": "test-run", "run": "<run dir>"}`. Next: `/dev2-workflow:report-deploy`.

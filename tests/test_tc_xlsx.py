@@ -1,0 +1,105 @@
+"""Run: uv run --with openpyxl python tests/test_tc_xlsx.py"""
+import contextlib, io, json, sys, tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import openpyxl
+import tc_xlsx
+
+
+def run(*argv):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        tc_xlsx.main(list(argv))
+    return buf.getvalue()
+
+
+def main():
+    d = Path(tempfile.mkdtemp())
+    out = d / "Testcase_x.xlsx"
+    cases = {"sheet": "Testcase_Buy", "cases": [
+        {"id": "TC-buy-0001", "large": "Buy", "medium": "Param", "small": "id80 missing", "pre": "-", "data": "id80=[not sent]",
+         "steps": "- Open", "expected": ["Error screen", "Log CO-990"], "trace": "S-1"},
+        {"id": "TC-buy-0002", "large": "Buy", "small": "id80 empty", "expected": "- Error screen", "trace": "S-1"},
+    ]}
+    (d / "c.json").write_text(json.dumps(cases))
+    run("write", str(d / "c.json"), str(out), "--project", "ROBO")
+
+    wb = openpyxl.load_workbook(out)
+    ws = wb["Testcase_Buy"]
+    assert ws["Y4"].value == "TC-buy-0001" and ws["Y5"].value == "TC-buy-0002"
+    assert ws["H4"].value == "- Error screen\n- Log CO-990"
+    assert "$K$4:$K$5" in ws["AB2"].value, ws["AB2"].value
+    assert wb["Cover"]["H1"].value == "ROBO"
+
+    # re-write: update 0002, add 0003, order and rows stable
+    cases["cases"] = [{"id": "TC-buy-0003", "small": "new"}, {"id": "TC-buy-0002", "small": "id80 empty (v2)", "obsolete": True}]
+    (d / "c.json").write_text(json.dumps(cases))
+    run("write", str(d / "c.json"), str(out))
+    ws = openpyxl.load_workbook(out)["Testcase_Buy"]
+    assert ws["Y5"].value == "TC-buy-0002" and ws["D5"].value == "id80 empty (v2)"
+    assert ws["AF5"].value.startswith("OBSOLETE")
+    assert ws["Y6"].value == "TC-buy-0003"
+    assert ws["Y4"].value == "TC-buy-0001" and ws["D4"].value == "id80 missing"
+
+    # human filled round 1 of 0001 -> agent must not overwrite
+    wb = openpyxl.load_workbook(out)
+    wb["Testcase_Buy"]["J4"] = "NguyenNT"; wb["Testcase_Buy"]["K4"] = "NG"
+    wb.save(out)
+    res = {"cases": [{"id": "TC-buy-0001", "status": "OK"}, {"id": "TC-buy-0002", "status": "Flaky", "note": "retry ok"},
+                     {"id": "TC-nope", "status": "OK"}]}
+    (d / "r.json").write_text(json.dumps(res))
+    rep = json.loads(run("results", str(d / "r.json"), str(out), "--sheet", "Testcase_Buy", "--round", "1", "--date", "2026-10-20"))
+    assert rep.pop("file") == str(out.resolve())
+    assert rep == {"written": 1, "skipped_human": ["TC-buy-0001"], "missing_id": ["TC-nope"]}, rep
+    ws = openpyxl.load_workbook(out)["Testcase_Buy"]
+    assert ws["K4"].value == "NG" and ws["J4"].value == "NguyenNT"
+    assert ws["J5"].value == "Auto" and ws["K5"].value == "NG" and ws["L5"].value == "[Flaky] retry ok"
+
+    # agent may overwrite its own previous Auto result
+    res["cases"] = [{"id": "TC-buy-0002", "status": "OK"}]
+    (d / "r.json").write_text(json.dumps(res))
+    run("results", str(d / "r.json"), str(out), "--sheet", "Testcase_Buy", "--round", "1")
+    assert openpyxl.load_workbook(out)["Testcase_Buy"]["K5"].value == "OK"
+
+    got = json.loads(run("read", str(out), "--sheet", "Testcase_Buy"))
+    assert [c["id"] for c in got["cases"]] == ["TC-buy-0001", "TC-buy-0002", "TC-buy-0003"]
+    assert got["cases"][0]["expected"] == ["Error screen", "Log CO-990"]
+    assert got["cases"][1]["obsolete"] is True
+    # custom layout: another project's template (header row 1, no Cover, different columns)
+    tpl = d / "other.xlsx"
+    wb = openpyxl.Workbook(); t = wb.active; t.title = "TEMPLATE"
+    for col, h in zip("ABCDEFGHIJ", ["Feature", "Case", "Precondition", "Steps", "Expected", "Key", "Date", "By", "Result", "Memo"]):
+        t[f"{col}1"] = h
+    t["L1"] = '=COUNTIF($I$2:$I$100,"Passed")'
+    wb.save(tpl)
+    layout = {"template_sheet": "TEMPLATE", "header_row": 1, "first_row": 2, "no_col": None,
+              "cols": {"large": "A", "small": "B", "pre": "C", "steps": "D", "expected": "E"},
+              "id_col": "F", "trace_col": None, "rounds": {"1": ["G", "H", "I", "J"]},
+              "status_map": {"OK": "Passed", "NG": "Failed", "Flaky": "Failed", "Pending": "Blocked", "Not test": "Skipped"},
+              "cover": None}
+    (d / "layout.json").write_text(json.dumps(layout))
+    out2 = d / "TC_other.xlsx"
+    (d / "c2.json").write_text(json.dumps({"sheet": "Login", "cases": [
+        {"id": "TC-login-0001", "large": "Login", "small": "wrong password", "expected": ["Error shown"], "medium": "ignored"}]}))
+    run("write", str(d / "c2.json"), str(out2), "--template", str(tpl), "--layout", str(d / "layout.json"), "--project", "X")
+    ws = openpyxl.load_workbook(out2)["Login"]
+    assert ws["F2"].value == "TC-login-0001" and ws["B2"].value == "wrong password" and ws["E2"].value == "- Error shown"
+    assert ws["L1"].value == '=COUNTIF($I$2:$I$2,"Passed")', ws["L1"].value
+    (d / "r2.json").write_text(json.dumps({"cases": [{"id": "TC-login-0001", "status": "OK"}]}))
+    run("results", str(d / "r2.json"), str(out2), "--sheet", "Login", "--round", "1", "--layout", str(d / "layout.json"))
+    ws = openpyxl.load_workbook(out2)["Login"]
+    assert ws["H2"].value == "Auto" and ws["I2"].value == "Passed"
+    got = json.loads(run("read", str(out2), "--sheet", "Login", "--layout", str(d / "layout.json")))
+    assert got["cases"][0]["expected"] == ["Error shown"] and got["cases"][0]["obsolete"] is False
+
+    # relabel default template header to English only (non-Japanese client)
+    en = d / "tpl_en.xlsx"
+    run("relabel", str(tc_xlsx.TEMPLATE), str(en), "--lang", "en")
+    ws = openpyxl.load_workbook(en)["_TEMPLATE"]
+    assert ws["H3"].value == "Expected result" and ws["K3"].value == "Test result" and ws["A3"].value == "No."
+    print("ok")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,14 @@
+{
+  "name": "vfa-qa",
+  "description": "VFA QA automation plugins",
+  "owner": {
+    "name": "VFA"
+  },
+  "plugins": [
+    {
+      "name": "dev2-workflow",
+      "source": "./",
+      "description": "Spec \u2192 Q&A \u2192 test cases \u2192 audit \u2192 Playwright run \u2192 HTML report on Cloudflare (VFA)."
+    }
+  ]
+}

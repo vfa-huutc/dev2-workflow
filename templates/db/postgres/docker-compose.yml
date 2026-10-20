@@ -1,0 +1,14 @@
+# Local Postgres for /dev2-workflow:test-run (copied to qa/docker-compose.db.yml by setup; match the project's version).
+#   POSTGRES_PASSWORD=... docker compose -f qa/docker-compose.db.yml up -d --wait
+services:
+  qa-postgres:
+    image: postgres:16-alpine
+    container_name: qa-postgres
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    ports:
+      - "${QA_DB_PORT:-5432}:5432"
+    healthcheck:
+      test: pg_isready -U postgres
+      interval: 5s
+      retries: 30

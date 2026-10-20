@@ -1,0 +1,56 @@
+{
+  "project": "ROBO AD APP",
+  "profile": "connect",
+  "language": {
+    "client": "ja",
+    "docs": [
+      "ja",
+      "en"
+    ]
+  },
+  "repos": {
+    "fe": "../RoboAdvisor",
+    "be": "../PublicService_BE"
+  },
+  "start": {
+    "be": "cd ../PublicService_BE && yarn start:dev",
+    "fe": "cd ../RoboAdvisor && yarn dev"
+  },
+  "app_url": "http://localhost:5173",
+  "health_urls": [
+    "http://localhost:5173",
+    "http://localhost:3000/graphql"
+  ],
+  "browser": {
+    "device": "mobile",
+    "viewport": [
+      375,
+      812
+    ],
+    "user_agent": "Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36",
+    "locale": "ja-JP",
+    "timezone": "Asia/Tokyo"
+  },
+  "db": {
+    "type": "mssql",
+    "source": "dump",
+    "compose": "qa/docker-compose.db.yml",
+    "container": "qa-mssql",
+    "name": "robo_dev",
+    "restore": "builtin:mssql",
+    "dump_hint": "Download the latest dev .bak from Azure (dev DB) to ~/Downloads",
+    "max_age_days": 7
+  },
+  "testcase_template": null,
+  "testcase_layout": null,
+  "testcase_reference": "qa/Testcase_reference.xlsx",
+  "cloudflare": {
+    "account_id": "68ade6e915535e84a24015c51b90317b",
+    "pages_project": "qa-report-roboadvisor"
+  },
+  "profile_settings": {
+    "graphql_url": "http://localhost:3000/graphql",
+    "native_scheme": "connectSecApp://"
+  },
+  "batch": null
+}
