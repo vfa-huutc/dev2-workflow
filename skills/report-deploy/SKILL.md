@@ -5,7 +5,9 @@ description: Build the HTML report for a test run, write results back into the t
 
 # report-deploy
 
-Read `PLUGIN/docs/conventions.md` first. Input: the run dir (default: latest `qa/<feature>/run-*`).
+Read `PLUGIN/docs/conventions.md` first. Input: the run dir (default: latest `qa/<feature>/run-*`). No run with a
+`results.json` → `/dev2-workflow:test-run` first. A run without `verdicts.json` (verifier not run) → its OKs are
+unverified: say so to the dev before deploying.
 
 0. Precondition: status.json `step: test-run`, `waiting_on: reviewed` (the dev looked at the local preview). If not, build/serve
    the preview as in test-run step 8 and stop. Deploying publishes the report: confirm with the dev in this conversation.
@@ -21,5 +23,7 @@ Read `PLUGIN/docs/conventions.md` first. Input: the run dir (default: latest `qa
    `https://<feature>-<run>.<pages_project>.pages.dev`. The project is created on the first deploy only.
    - exit 2 → wrong account: tell the dev to `npx wrangler login` with their @vitalify.asia account. Stop.
    - exit 3 → the URL is reachable without Access: **do not share it**; point the dev to README "Cloudflare Access setup". Stop.
-4. Print: counts per status, the `REPORT_URL`, and the **Outputs** block (local `report/index.html`, Excel with results), and the list of NG / Pending / Not test cases with reasons.
+4. Print: counts per status, the `REPORT_URL`, and the **Outputs** block (local `report/index.html`, Excel with results,
+   `fix-plan.md`), and the fix plan rows (NG / Pending / Not test with cause and next action). NG / Pending do not block
+   a deploy; the next round starts from the fix plan.
 5. `status.json` → `{"step": "done", "report_url": "…"}`.

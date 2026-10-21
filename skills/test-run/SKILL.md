@@ -8,7 +8,8 @@ description: Run approved test cases as Playwright automation against a freshly 
 Read `PLUGIN/docs/conventions.md` and the project's `qa/profile.md` first (project-specific auth, checkpoints,
 native bridge, data). Resolve WS (conventions); every path below is inside WS. No workspace → run `/dev2-workflow:setup` first and stop.
 Record `git status --short` of every repo in `config.repos` before starting; check it is unchanged at the end (step 7).
-Needs an approved `qa/<feature>/cases.json` (audit checkpoint passed). `RUN` = absolute path `qa/<feature>/run-<yyyymmdd-hhmm>`.
+Needs `qa/<feature>/cases.json`: generated and approved after the audit, or imported from the team's existing sheet
+(testcase-gen "Existing test cases") with the dev's OK to run it. Missing → `/dev2-workflow:testcase-gen` first. `RUN` = absolute path `qa/<feature>/run-<yyyymmdd-hhmm>`.
 
 ## 1. Checkpoint 3 — fresh local DB (every run)
 Stop the project's running apps first (a DB recreated under a running app breaks its connection pool); step 2 starts them.
@@ -36,6 +37,9 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
   expectation line = `tc('<nnnn>').expected[i]` — never type ids or Expected text by hand (the collector marks any test
   whose title differs from its case as `Not test`).
 - Every `expected` line wrapped in `expectation('<exact line>', async () => { …assertions… })` (helpers/expect.ts).
+  Inside it, after the assertions of a visible result, `shot(page, '<what>', <locator>)` the element that shows it (the
+  asserted rows, message, column) so the verifier can confirm it — a final page screenshot alone often does not show
+  rows below the fold or a cut-off column, and those OKs come back Pending.
   A line you cannot check automatically → `notTest('<why>')` for the whole case. Never write an expectation with no assertion.
 - Selectors/routes: read the FE router and the screen's source files; prefer `getByRole`/`getByText` with the spec's text.
   No confident locator → `notTest('locator not found: …')`, never a guess. Scope role locators to the screen:
@@ -62,13 +66,15 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
 
 ## 5. Run
 `cd <tests.repo>/tests/e2e-playwright && RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test` (retries=1 → flaky detection).
-If a test fails because **the script** is wrong (bad locator, missing wait, wrong seed), fix the script and re-run only
-those tests as a new pass: `PW_PASS=-rerun1 RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test -g "<TC id>"`
-(next pass `-rerun2` …). Each pass keeps its own report and evidence; `collect` merges them, newest result per TC wins.
+**One pass, results as they are.** A failing case is a result of the run — do not loop fix → re-run inside it. Every
+non-OK case goes into the fix plan (step 7b) and is fixed in the next round. Only exception: a **broken environment**
+(app not up, login impossible, every test failing the same way) is not a result — fix the environment and run again.
 Per-test state outside the DB (rate-limit counters, caches, queues) → reset it in the spec's `beforeEach` with the
 command `qa/profile.md` lists under "Reset hooks".
-You may change locators, waits and seed data; you may **never** change an expectation's text or weaken its assertion to make
-it pass. List every script fix in `$RUN/notes.md`. A real app/spec mismatch stays NG.
+Next round, after fixing scripts from the fix plan, re-run only those cases as a new pass in a new run folder or as
+`PW_PASS=-rerun1 … playwright test -g "<TC id>"` in the same one (each pass keeps its own evidence; `collect` merges them,
+newest result per TC wins). Script fixes may change locators, waits and seed data — **never** an expectation's text or
+the strength of its assertion. List them in `$RUN/notes.md`. A real app/spec mismatch stays NG.
 
 ## 6. Collect
 - Write `$RUN/meta.json`: `{"feature", "round", "dump_date": BACKUP_FINISH_DATE, "commits": {"FE": git short sha, "BE": …}, "run": "<run dir name>"}`
@@ -80,7 +86,16 @@ Dispatch the **expectation-verifier** agent (fresh context) with **paths only**:
 `$RUN/report/evidence/`, `qa/<feature>/cases.json`, plus what each evidence file is (table names, time zone). Do not tell
 it which cases you think pass. Give it the output path `$RUN/verdicts.json` (it writes the file itself), then apply it by script:
 `uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts.json` — unconfirmed or unchecked OKs become `Pending`.
-Fix every "evidence not captured" gap in the specs (attach what was missing) and re-run before reporting.
+One verifier pass per run: its Pending cases stay Pending in this report (never OK without evidence); the missing
+evidence goes into the fix plan.
+
+## 7b. Fix plan for the next round → `$RUN/fix-plan.md`
+One row per case that is not OK: `| TC id | status | cause | what to fix | who |`, cause one of
+`app / spec mismatch` (real finding → report to dev / client), `test script` (locator, wait, seed, wrong assertion →
+QA fixes the spec), `evidence gap` (verifier Pending → attach `shot()` / snapshot), `environment` (stub, data, service
+missing), `question` (needs a Q&A answer → add to qa.json), `not automatable` (Not test: why, and how a manual check is
+done). Start each next round by applying the `test script` / `evidence gap` rows, then re-run those cases.
+The report shows this file in its own section, so reviewers see what is already planned.
 
 Stop the app processes you started. Compare `git status --short` of every repo with the start: the only allowed difference
 is under `tests/e2e-playwright/`. Anything else → report it and restore only files the app regenerated (never the dev's own changes).
@@ -92,12 +107,13 @@ Expected column and commit them on their branch (do not commit unless the dev as
 - Serve it **locally only** in the background (videos/traces need http, not file://):
   `python3 -m http.server <port> --bind 127.0.0.1 --directory $RUN/report` — pick a free port (e.g. 8780+), keep it running.
 - Open `http://127.0.0.1:<port>/` for the dev (the app's browser pane if available) and print the link.
-- **Stop here.** Ask the dev to review the report (NG / Pending / Not test reasons, evidence of a few OK cases). Only when the
-  dev is satisfied, tell them the next step: `/dev2-workflow:report-deploy` (Cloudflare, VFA account, behind Access).
+- **Stop here.** Ask the dev to review the report and the fix plan (NG / Pending / Not test reasons and causes, evidence
+  of a few OK cases). A report with NG / Pending is deployable — the fix plan says what happens next. When the dev is
+  satisfied, tell them the next step: `/dev2-workflow:report-deploy` (Cloudflare, VFA account, behind Access).
   Never deploy from this skill.
 
 Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
-local report `report/index.html` + preview URL, generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
+local report `report/index.html` + preview URL, `fix-plan.md`, generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
 
 `status.json` → `{"step": "test-run", "run": "<run dir>", "waiting_on": "local report review", "preview": "<url>"}`;
 when the dev says the preview is fine → `"waiting_on": "reviewed"`.

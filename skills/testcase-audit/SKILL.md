@@ -5,7 +5,9 @@ description: Independently audit generated test cases against the original spec 
 
 # testcase-audit
 
-Read `PLUGIN/docs/conventions.md` first.
+Read `PLUGIN/docs/conventions.md` first. Needs `qa/<feature>/cases.json` and the spec in `qa/<feature>/spec/` (missing →
+`/dev2-workflow:testcase-gen` / `spec-analyze` first). An imported set with no spec: audit against the screens and code
+the dev names, and say so in `audit.md`.
 
 1. **Mandatory separate agent** (conventions: independent reviews) — never audit inline in this session.
    Dispatch the **testcase-auditor** agent (fresh context) (this plugin's `agents/testcase-auditor.md`) with: the picked spec sheet

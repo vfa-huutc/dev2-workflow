@@ -8,6 +8,7 @@ description: Compare a new spec version against the previous one for a feature, 
 Read `PLUGIN/docs/conventions.md` and `qa/profile.md` first. Resolve WS (conventions); all paths are inside WS.
 
 Input: feature slug, new spec file, and which sheet replaces which (e.g. `…_v1.4` → `…_v1.5`; ask if unclear).
+Needs the earlier `analysis.md` + `trace.json` of the feature; none → this is a first analysis: run `/dev2-workflow:spec-analyze` instead.
 
 1. Copy the new file into `qa/<feature>/spec/` and dump it:
    `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
