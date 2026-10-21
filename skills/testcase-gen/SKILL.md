@@ -32,7 +32,7 @@ Inputs: `qa/profile.md`, `analysis.md`, `qa.json` (answers + open questions), `q
    screen, response, DB or log; copy on-screen text and messages verbatim from the spec), `trace` (`S-…; Q-…`), `assumption`.
 3. **Stable ids**: keep existing ids for the same case; new cases take the next `TC-<feature>-nnnn`; removed → `obsolete: true`.
 4. Write `qa/<feature>/cases.json`, then check coverage — fix every gap (add cases or justify n/a) until it exits 0:
-   `uv run PLUGIN/scripts/tc_xlsx.py coverage qa/<feature>/cases.json --na qa/<feature>/coverage.md`
+   `uv run PLUGIN/scripts/tc_xlsx.py coverage qa/<feature>/cases.json --na qa/<feature>/coverage.md --trace qa/<feature>/trace.json`
    Then
    `uv run PLUGIN/scripts/tc_xlsx.py write qa/<feature>/cases.json qa/<feature>/Testcase_<feature>.xlsx --project "<config.project>"`
    (add `--template <config.testcase_template>` and `--layout <config.testcase_layout>` when set)

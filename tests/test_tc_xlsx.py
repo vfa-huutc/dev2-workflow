@@ -119,6 +119,12 @@ def main():
     (d / "cov.json").write_text(json.dumps(cov))
     with contextlib.redirect_stdout(io.StringIO()):
         assert tc_xlsx.coverage(d / "cov.json", d / "coverage.md") == 0
+    # a spec item with no case at all (only in trace.json) is a gap too
+    (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-01-01"}, {"id": "S-01-03"}]}))
+    out_ = io.StringIO()
+    with contextlib.redirect_stdout(out_):
+        assert tc_xlsx.coverage(d / "cov.json", d / "coverage.md", d / "trace.json") == 1
+    assert "S-01-03 happy" in out_.getvalue()
     print("ok")
 
 

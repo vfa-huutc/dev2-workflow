@@ -10,7 +10,7 @@ templates/Testcase_template.xlsx); a project with another template passes --layo
   uv run tc_xlsx.py read    <xlsx> --sheet S [--layout L]               -> cases JSON on stdout
   uv run tc_xlsx.py relabel <template.xlsx> <out.xlsx> --lang en[,ja,vi] [--layout L]   (header language variant)
   uv run tc_xlsx.py layout                                               -> print the default layout JSON
-  uv run tc_xlsx.py coverage <cases.json> [--na coverage.md]             -> spec item × kind matrix; exit 1 on gaps
+  uv run tc_xlsx.py coverage <cases.json> [--na coverage.md] [--trace trace.json] -> spec item × kind matrix; exit 1 on gaps
 
 cases.json: {"sheet": "Testcase_Buy", "cases": [{"id": "TC-buy-0001", "large", "medium", "small", "pre", "data",
   "steps", "expected": ["...", "..."], "trace": "S-...; Q-003", "kind": "happy|edge|boundary|negative", "obsolete": false}]}
@@ -175,7 +175,7 @@ def read(path, sheet, L):
     json.dump({"sheet": sheet, "cases": out}, sys.stdout, ensure_ascii=False, indent=1)
 
 
-def coverage(cases_path, na_path=None):
+def coverage(cases_path, na_path=None, trace_path=None):
     """Every spec item needs >=1 case of each kind, or an "n/a — reason" line in coverage.md:
     `- S-04-15 negative: n/a — online feature, not this batch`  (kind `all` covers every kind)."""
     cases = [c for c in json.loads(Path(cases_path).read_text())["cases"] if not c.get("obsolete")]
@@ -184,7 +184,8 @@ def coverage(cases_path, na_path=None):
         for m in re.finditer(r"^\s*-\s*(S-\d+-\d+)\s+(\w+)\s*:\s*n/a\s*[—-]+\s*(.+)$", Path(na_path).read_text(), re.M):
             na[(m[1], m[2])] = m[3].strip()
     no_kind = [c["id"] for c in cases if c.get("kind") not in KINDS]
-    items = sorted({s for c in cases for s in SPEC_ID.findall(c.get("trace", ""))} | {i for i, _ in na})
+    traced = {i["id"] for i in json.loads(Path(trace_path).read_text())["items"]} if trace_path and Path(trace_path).exists() else set()
+    items = sorted({s for c in cases for s in SPEC_ID.findall(c.get("trace", ""))} | {i for i, _ in na} | traced)
     grid = {i: {k: 0 for k in KINDS} for i in items}
     for c in cases:
         for s in set(SPEC_ID.findall(c.get("trace", ""))):
@@ -232,14 +233,14 @@ def main(argv=None):
     rd = sub.add_parser("read"); rd.add_argument("path"); rd.add_argument("--sheet", required=True)
     rl = sub.add_parser("relabel"); rl.add_argument("template"); rl.add_argument("out"); rl.add_argument("--lang", required=True)
     sub.add_parser("layout")
-    cv = sub.add_parser("coverage"); cv.add_argument("cases"); cv.add_argument("--na")
+    cv = sub.add_parser("coverage"); cv.add_argument("cases"); cv.add_argument("--na"); cv.add_argument("--trace")
     for sp in (w, r, rd, rl):
         sp.add_argument("--layout")
     a = p.parse_args(argv)
     if a.cmd == "layout":
         return print(json.dumps(DEFAULT_LAYOUT, indent=1))
     if a.cmd == "coverage":
-        sys.exit(coverage(a.cases, a.na))
+        sys.exit(coverage(a.cases, a.na, a.trace))
     L = load_layout(a.layout)
     if a.cmd == "write":
         write(a.cases, a.out, a.template, L, a.project)
