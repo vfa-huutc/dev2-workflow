@@ -27,7 +27,18 @@ Read `PLUGIN/docs/conventions.md` first.
 
 ## Mode B — answers arrived
 
-1. `uv run PLUGIN/scripts/qa_xlsx.py read qa/<feature>/QA_<feature>.xlsx`
-2. For each answered question: update `analysis.md` (cite `Q-nnn`), list impacted test cases from `trace.json`/`cases.json`,
-   set `impacted_tc` in `qa.json`, rewrite → step 3 above. Answers that contradict an assumption → those cases must
-   be regenerated (tell the dev to run testcase-gen).
+1. `uv run PLUGIN/scripts/qa_xlsx.py read qa/<feature>/QA_<feature>.xlsx` — work on rows with status `Answered`.
+2. Classify each answer against its `assumption`: **confirms** / **contradicts** / **partial** (quote the answer).
+3. For each answered question:
+   - update `analysis.md` (cite `Q-nnn` and the answer verbatim); the item is no longer in `## Unclear`;
+   - find impacted cases: every case whose `trace` contains the Q id (`cases.json`) — write them to `impacted_tc`;
+   - **confirms** → in `cases.json` remove the Q from the case's open questions: `assumption` becomes false when no other
+     Open Q remains in its trace (keep the Q id in `trace` for history);
+   - **contradicts / partial** → list the cases whose data/expected must change and the new behaviour, in
+     `qa/<feature>/qa-answers-<date>.md` with action per case (`update expected` / `update data` / `new case` /
+     `obsolete`), for `/dev2-workflow:testcase-gen` to apply (it reads unapplied `qa-answers-*.md` like spec diffs);
+   - a follow-up question needed → add a new `Q-nnn` (Mode A rules).
+4. Set the processed rows' `status` to `Closed` in `qa.json` (human answer cells are never overwritten), then rewrite:
+   `uv run PLUGIN/scripts/qa_xlsx.py write qa/<feature>/qa.json qa/<feature>/QA_<feature>.xlsx --lang <docs>`
+5. Print the **Outputs** block: `QA_<feature>.xlsx`, `qa.json`, `analysis.md`, `qa-answers-<date>.md`, `cases.json`;
+   next step `/dev2-workflow:testcase-gen` when anything contradicted, else continue the flow.

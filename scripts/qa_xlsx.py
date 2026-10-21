@@ -77,7 +77,9 @@ def write(src, out, langs=("ja", "en")):
             r, nxt = nxt, nxt + 1
             q.setdefault("status", "Open")
         for key in COL:
-            if key in HUMAN and ws.cell(r, COL[key]).value not in (None, ""):
+            cur = ws.cell(r, COL[key]).value
+            # human cells are never overwritten — except Answered → Closed once the agent has processed the answer
+            if key in HUMAN and cur not in (None, "") and not (key == "status" and cur == "Answered" and q.get("status") == "Closed"):
                 continue
             if key in q:
                 c = ws.cell(r, COL[key], q[key])

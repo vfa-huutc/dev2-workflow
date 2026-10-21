@@ -37,6 +37,13 @@ def main():
         qa_xlsx.write(d / "q_en.json", out_en, ("en",))
     ws = openpyxl.load_workbook(out_en)["Q&A"]
     assert ws["E1"].value == "Question" and ws["E2"].value == "Is X required?" and ws["F1"].value == "Our assumption"
+    # Mode B: the agent closes a processed answer (Answered → Closed); the answer itself stays
+    q["questions"] = [dict(q["questions"][0], status="Closed")]
+    (d / "q.json").write_text(json.dumps(q))
+    with contextlib.redirect_stdout(io.StringIO()):
+        qa_xlsx.write(d / "q.json", out)
+    ws = openpyxl.load_workbook(out)["Q&A"]
+    assert ws["J2"].value == "Closed" and ws["H2"].value == "はい、その通りです。"
     print("ok")
 
 
