@@ -28,7 +28,8 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
 - **Batches** (if the project has them): the command to run one batch locally, input/output folders, log location.
 - Test accounts / how to obtain valid credentials or tokens **locally** (never production credentials; never staging).
 - Anything external the app calls that needs a dummy/stub (lambda URLs, payment, SMS…).
-- Cloudflare Pages project name (default `qa-report-<project-slug>`); VFA account id is `68ade6e915535e84a24015c51b90317b`
+- Cloudflare Pages project name (default `qa-report-<project-slug>`) — **one per client project**, shared by every feature
+  and run (each run deploys as a branch inside it), so Access is set up once; VFA account id is `68ade6e915535e84a24015c51b90317b`
   unless the dev says otherwise.
 - Test case Excel template: plugin default (`templates/Testcase_template.xlsx`, VFA team layout) or the client's/project's
   own file. Own file → inspect it and write `qa/testcase-layout.json` (shape: `uv run PLUGIN/scripts/tc_xlsx.py layout`):

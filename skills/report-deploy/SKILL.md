@@ -15,7 +15,10 @@ Read `PLUGIN/docs/conventions.md` first. Input: the run dir (default: latest `qa
    (+ `--layout <config.testcase_layout>` when set)
    Report `skipped_human` (cells a human already filled — left untouched) and `missing_id`.
 3. Deploy (the dev running this has Cloudflare rights; wrangler must be logged in to the VFA org):
-   `PLUGIN/scripts/deploy.sh <run>/report <config.cloudflare.pages_project> <config.cloudflare.account_id> <run dir name>`
+   `PLUGIN/scripts/deploy.sh <run>/report <config.cloudflare.pages_project> <config.cloudflare.account_id> <feature>-<run dir name>`
+   **One Pages project per client project** — always `config.cloudflare.pages_project` (never a name made from the
+   feature or run). Each run is a preview deployment on branch `<feature>-<run>`:
+   `https://<feature>-<run>.<pages_project>.pages.dev`. The project is created on the first deploy only.
    - exit 2 → wrong account: tell the dev to `npx wrangler login` with their @vitalify.asia account. Stop.
    - exit 3 → the URL is reachable without Access: **do not share it**; point the dev to README "Cloudflare Access setup". Stop.
 4. Print: counts per status, the `REPORT_URL`, and the **Outputs** block (local `report/index.html`, Excel with results), and the list of NG / Pending / Not test cases with reasons.

@@ -97,4 +97,6 @@ The scripts already print absolute paths — copy them from their output, never 
 - Never mark OK without an asserted expectation and evidence.
 - Never test against staging or production. Local docker DB only, fresh each run (restored dump, or migrated from scratch).
 - Never deploy outside the VFA Cloudflare account, never share a report URL that failed the Access check.
+- One Cloudflare Pages project per client project (`config.cloudflare.pages_project`); features and runs are branches
+  (`<feature>-<run>`) inside it — never create a project per run or per feature.
 - Never overwrite Excel cells a human filled.

@@ -43,6 +43,10 @@ Checkpoints (the flow stops and waits for you): screenshots of spec visuals · c
 
 ## Cloudflare Access setup (once per Pages project, manual)
 
+One Pages project per client project (`cloudflare.pages_project`, e.g. `qa-report-robo-batch`); every run of every feature
+deploys as a branch inside it: `https://<feature>-<run>.<project>.pages.dev`.
+
+
 1. Zero Trust → Access → Applications → **Add** → Self-hosted.
 2. Domains: `<project>.pages.dev` **and** `*.<project>.pages.dev` (preview URLs — every run is a preview).
 3. Policy: Allow · Include · *Emails ending in* `@vitalify.asia`. Login: one-time PIN (and/or Google).
@@ -66,7 +70,7 @@ tests/                one runnable check per script
 ## Develop
 
 ```bash
-for t in tests/test_*.py; do uv run -q --with openpyxl python -W ignore "$t"; done
+for t in tests/test_*.py; do uv run -q --with openpyxl python -W ignore "$t"; done; bash tests/test_deploy.sh
 ```
 
 Plugin regression eval (after changing any skill prompt): pick a project with a trusted manual test case file, re-run `testcase-gen` + `testcase-audit` on its spec and compare matched / missing / extra cases with that
