@@ -74,6 +74,13 @@ def visuals_by_sheet(path):
     return out
 
 
+def text(v):
+    """Stable text for a cell: 1.0 -> '1' (Excel/openpyxl may store the same number as int or float)."""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v).strip()
+
+
 def main(spec, out_dir):
     out = Path(out_dir)
     (out / "sheets").mkdir(parents=True, exist_ok=True)
@@ -81,8 +88,8 @@ def main(spec, out_dir):
     wb = openpyxl.load_workbook(spec, data_only=True)
     index = []
     for no, ws in enumerate(wb.worksheets, 1):
-        lines = [f"{c.coordinate}\t{str(c.value).strip()}" for row in ws.iter_rows() for c in row
-                 if c.value is not None and str(c.value).strip()]
+        lines = [f"{c.coordinate}\t{text(c.value)}" for row in ws.iter_rows() for c in row
+                 if c.value is not None and text(c.value)]
         fname = f"sheets/{no:02d}_{re.sub(r'[^0-9A-Za-z._-]+', '_', ws.title)}.txt"
         (out / fname).write_text("\n".join(lines), encoding="utf-8")
         index.append({"no": no, "name": ws.title, "state": ws.sheet_state, "dims": ws.dimensions,

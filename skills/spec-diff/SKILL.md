@@ -5,16 +5,27 @@ description: Compare a new spec version against the previous one for a feature, 
 
 # spec-diff
 
-Read `PLUGIN/docs/conventions.md` first.
+Read `PLUGIN/docs/conventions.md` and `qa/profile.md` first. Resolve WS (conventions); all paths are inside WS.
 
-Input: feature slug, new spec file (and which sheet replaces which, e.g. `_v1.5` → `_v1.6`).
+Input: feature slug, new spec file, and which sheet replaces which (e.g. `…_v1.4` → `…_v1.5`; ask if unclear).
 
-1. Dump the new spec: `uv run PLUGIN/scripts/spec_xlsx.py <new> qa/<feature>/spec/dump-<ver>`.
-2. Diff old vs new sheet text files cell by cell (`diff` on the `sheets/*.txt` pair) and compare their `visuals`
-   (new/changed shapes → ask for screenshots as in spec-analyze step 4).
-3. Map every changed cell range to spec items in `analysis.md` / `trace.json`; new content → new `S-` ids.
-4. Write `spec-diff-<ver>.md`: per changed item — before/after (quote), impact, test cases affected (`trace.json`),
-   proposed action (update case / new case / obsolete case), new questions.
-5. Update `analysis.md` and `trace.json` in place (keep ids). Do **not** edit `cases.json`; the next
-   `/dev2-workflow:testcase-gen` run applies the actions (it reads `spec-diff-<ver>.md`).
-6. New questions → append to `qa.json` and run `/dev2-workflow:qa-questions` write step.
+1. Copy the new file into `qa/<feature>/spec/` and dump it:
+   `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
+   (non-Excel specs: read old and new side by side page by page instead of steps 2–3's script).
+2. **Content diff** of the old and new sheet dumps (robust to inserted/deleted rows — never diff by cell coordinate):
+   `uv run PLUGIN/scripts/spec_diff.py qa/<feature>/spec/dump/sheets/<old>.txt qa/<feature>/spec/dump-<ver>/sheets/<new>.txt --json qa/<feature>/spec/diff-<ver>.json`
+   Read every CHANGED / ADDED / REMOVED cell in context (open the new sheet dump around it). Version notes the client added
+   (e.g. `【v1.5】…` rows) explain intent — quote them.
+   Compare the two sheets' `visuals` in `index.json`: new/changed shapes or images → ask for screenshots as in
+   spec-analyze step 4.
+3. Map each change to spec items (`analysis.md` source refs, shifted by `row_shift`); content outside every existing item
+   → a new item `S-<sheetNo>-<next nn>` (keep the old sheetNo prefix so ids stay stable).
+4. Write `qa/<feature>/spec-diff-<ver>.md`: for each change — item id, before / after (quoted verbatim), meaning,
+   impacted test cases (from `trace.json`), proposed action per case: `update expected` / `update data` / `new case (kind)`
+   / `obsolete` / `none` (wording-only change), and new questions. Also list Q&A answers that this version settles.
+5. Update `analysis.md` and `trace.json` in place: new wording, new items, refs moved by `row_shift`, source = new file +
+   version. Keep every id. Do **not** edit `cases.json`; `/dev2-workflow:testcase-gen` applies the actions (it reads
+   `spec-diff-*.md` not yet applied and marks the file `applied` at the end).
+6. New questions → append to `qa.json` and run the `/dev2-workflow:qa-questions` write step.
+7. `status.json` → `{"step": "spec-diff", "version": "<ver>", "waiting_on": "testcase-gen"}`; print the **Outputs** block
+   (conventions): `spec-diff-<ver>.md`, `spec/diff-<ver>.json`, `spec/dump-<ver>/`, updated `analysis.md`, `trace.json`.

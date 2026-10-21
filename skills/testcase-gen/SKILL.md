@@ -31,6 +31,9 @@ Inputs: `qa/profile.md`, `analysis.md`, `qa.json` (answers + open questions), `q
    `pre`, `data` (concrete values), `steps`, `expected` = list of **atomic** expectations (each one checkable on the
    screen, response, DB or log; copy on-screen text and messages verbatim from the spec), `trace` (`S-…; Q-…`), `assumption`.
 3. **Stable ids**: keep existing ids for the same case; new cases take the next `TC-<feature>-nnnn`; removed → `obsolete: true`.
+   **Spec diffs**: apply every `spec-diff-*.md` not marked `applied` — do each proposed action (update expected/data, new
+   case with its kind, obsolete), add the version to the case `trace` (`S-…; v1.5`), then add `Status: applied <date>` at
+   the top of that file. Re-run coverage afterwards (a changed limit needs its boundary trio again).
 4. Write `qa/<feature>/cases.json`, then check coverage — fix every gap (add cases or justify n/a) until it exits 0:
    `uv run PLUGIN/scripts/tc_xlsx.py coverage qa/<feature>/cases.json --na qa/<feature>/coverage.md --trace qa/<feature>/trace.json`
    Then
