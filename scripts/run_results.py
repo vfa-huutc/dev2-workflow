@@ -7,7 +7,8 @@
   uv run run_results.py report  <run_dir> [--trace trace.json]
   uv run run_results.py verdicts <run_dir> <verdicts.json>   # apply the expectation-verifier agent's output
 
-collect reads <run_dir>/pw-report.json, copies evidence to <run_dir>/report/evidence/<TC id>/,
+collect reads <run_dir>/pw-report*.json (a re-run pass with PW_PASS adds pw-report-<pass>.json; the newest
+result per TC wins), copies evidence to <run_dir>/report/evidence/<TC id>/,
 writes <run_dir>/results.json. Status rules:
   passed -> OK, failed -> NG, flaky (NG then OK) -> Flaky, skipped -> Not test (reason from notTest()),
   test title != "<TC id> <small item>" -> Not test (guards against a test carrying the wrong TC id),
@@ -83,16 +84,16 @@ def shrink(path):
 
 def collect(run_dir, cases_path, meta_path=None):
     run = Path(run_dir)
-    report = json.loads((run / "pw-report.json").read_text())
+    latest = {}  # TC id -> (title, test) from the newest report that ran it
+    for f in sorted(run.glob("pw-report*.json"), key=lambda f: f.stat().st_mtime):
+        for title, t in tests(json.loads(f.read_text())):
+            if m := TC_ID.match(title):
+                latest[m[1]] = (title, t)
     cases = {c["id"]: c for c in json.loads(Path(cases_path).read_text())["cases"] if not c.get("obsolete")}
     ev_root = run / "report" / "evidence"
     ev_root.mkdir(parents=True, exist_ok=True)
     out = {}
-    for title, t in tests(report):
-        m = TC_ID.match(title)
-        if not m:
-            continue
-        tc = m[1]
+    for tc, (title, t) in latest.items():
         results = t.get("results", [])
         final = results[-1] if results else {}
         status = STATUS.get(t["status"], "NG")
@@ -187,8 +188,11 @@ h1{font-size:20px;margin:0 0 4px}.meta{color:var(--mut);margin-bottom:16px}
 .tile b{display:block;font-size:22px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
 .s{font-weight:600}.OK{color:var(--ok)}.NG{color:var(--ng)}.Flaky{color:var(--fl)}.Not.test,.Nottest{color:var(--nt)}.Pending{color:var(--pd)}
 details{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:8px 12px}summary{cursor:pointer}
+details[id]{border:2px solid transparent;padding:7px 11px;scroll-margin-top:12px}details[id].focus{border-color:var(--link);box-shadow:0 0 0 3px color-mix(in srgb,var(--link) 25%,transparent)}
+details[id][open]>summary{font-weight:600;border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:6px}
 pre{white-space:pre-wrap;background:rgba(127,127,127,.08);padding:8px;border-radius:6px;overflow:auto;max-height:320px}
 video,img{max-width:100%;max-height:600px;border:1px solid var(--line);border-radius:6px}.ev{display:flex;gap:12px;flex-wrap:wrap}
+table#t td:nth-child(4){min-width:84px}img.thumb{width:80px;max-width:none;height:120px;object-fit:cover;object-position:top;display:block}.vid{font-size:11px;color:var(--mut);white-space:nowrap}
 input{padding:6px 8px;width:100%;max-width:320px;margin-bottom:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 """
 
@@ -255,11 +259,16 @@ def report(run_dir, trace_path=None):
     rows, details = [], []
     for c in cases:
         cls = c["status"].replace(" ", "")
+        # final-screen thumbnail in the table, so UI evidence is visible without opening each case
+        files = [e["file"] for e in c["evidence"] if e.get("file")]
+        shot = next((f for f in reversed(files) if f.endswith(".png") and not f.startswith("attempt1-")), None)
+        thumb = (f"<a href='#{esc(c['id'])}'><img class=thumb loading=lazy src='evidence/{quote(c['id'])}/{quote(shot)}' alt=''></a>" if shot else "") + (
+            "<span class=vid>▶ video</span>" if any(f.endswith(".webm") for f in files) else "")
         rows.append(f"<tr><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
-                    f"<td class='s {cls}'>{esc(c['status'])}</td><td title='{esc(c.get('note'))}'>{esc(short(c.get('note')))}</td></tr>")
+                    f"<td class='s {cls}'>{esc(c['status'])}</td><td>{thumb}</td><td title='{esc(c.get('note'))}'>{esc(short(c.get('note')))}</td></tr>")
         exps = "".join(f"<li class='{'OK' if e['status'] == 'pass' else 'NG' if e['status'] == 'fail' else 'Nottest'}'>"
                        f"{esc(e['status'])}: {esc(e['text'])}</li>" for e in c["expectations"])
-        details.append(f"<details id='{esc(c['id'])}'><summary><span class='s {cls}'>{esc(c['status'])}</span> "
+        details.append(f"<details id='{esc(c['id'])}'{' open' if c['status'] in ('NG', 'Flaky') else ''}><summary><span class='s {cls}'>{esc(c['status'])}</span> "
                        f"{esc(c['id'])} — {esc(c['title'].removeprefix(c['id']).strip())}</summary><h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
                        + (f"<h4>Reason</h4><p>{esc(c['reason'])}</p>" if c.get("reason") else "")
                        + (f"<h4>Actual</h4><pre>{esc(c['actual'])}</pre>" if c.get("actual") else "")
@@ -282,9 +291,15 @@ def report(run_dir, trace_path=None):
     page = f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>{esc(res.get('feature', 'QA'))} report</title><style>{CSS}</style></head><body>
 <h1>{esc(res.get('feature', 'QA run'))}</h1><div class=meta>{esc(meta)}</div><div class=tiles>{tiles}</div>{cov}
-<h2>Cases</h2><input id=q placeholder="Filter id / status / text"><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Note</th></tr></thead>
+<h2>Cases</h2><input id=q placeholder="Filter id / status / text"><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div><h2>Details</h2>{''.join(details)}
-<script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows)r.hidden=!r.textContent.toLowerCase().includes(v)}}</script>
+<script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows)r.hidden=!r.textContent.toLowerCase().includes(v)}}
+// only the case in focus (clicked id / summary, or the URL hash) gets the border
+const focusCase=d=>{{for(const x of document.querySelectorAll('details[id].focus'))x.classList.remove('focus');d&&d.classList.add('focus')}};
+const openHash=()=>{{const d=document.getElementById(decodeURIComponent(location.hash.slice(1)));if(d&&d.tagName==='DETAILS'){{d.open=true;focusCase(d);requestAnimationFrame(()=>d.scrollIntoView({{block:'start'}}))}}}};
+document.addEventListener('click',e=>{{const a=e.target.closest('a[href^="#"]');if(a){{e.preventDefault();history.pushState(null,'',a.getAttribute('href'));return openHash()}}
+const d=e.target.closest('details[id]');if(d)focusCase(d)}});
+addEventListener('popstate',openHash);openHash()</script>
 </body></html>"""
     (run / "report").mkdir(exist_ok=True)
     (run / "report" / "index.html").write_text(page, encoding="utf-8")

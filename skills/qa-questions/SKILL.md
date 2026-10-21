@@ -20,7 +20,8 @@ Read `PLUGIN/docs/conventions.md` first.
    natural, polite register for a client, no word order carried over from the team's language, spec terms copied
    exactly. Apply any extra rules in `qa/profile.md` (e.g. the client's politeness conventions). Fix, then:
 3. `uv run PLUGIN/scripts/qa_xlsx.py write qa/<feature>/qa.json qa/<feature>/QA_<feature>.xlsx --lang <language.docs joined by ,>`
-4. Link `trace.json` items to their Q ids. `status.json` → `{"step": "qa-questions", "waiting_on": "client answers"}`.
+4. Each question lists the spec items it is about in `items` (`["S-01-03"]`); add its id to those items' `qa` in
+   `trace.json` (cases do not exist yet — do not wait for them). `status.json` → `{"step": "qa-questions", "waiting_on": "client answers"}`.
 5. Print the **Outputs** block (conventions): `QA_<feature>.xlsx`, `qa.json`.
 6. **Checkpoint 1**: tell the dev the file is ready for a PM / native-speaker skim and to send it. They may continue to
    testcase-gen with questions still Open (cases become assumptions).

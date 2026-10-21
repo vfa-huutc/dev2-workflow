@@ -39,7 +39,8 @@ Inputs: `qa/profile.md`, `analysis.md`, `qa.json` (answers + open questions), `q
    Then
    `uv run PLUGIN/scripts/tc_xlsx.py write qa/<feature>/cases.json qa/<feature>/Testcase_<feature>.xlsx --project "<config.project>"`
    (add `--template <config.testcase_template>` and `--layout <config.testcase_layout>` when set)
-5. Update `trace.json` (`tc` per item, `assumption_only` when every case of the item is an assumption).
+5. Update `trace.json` (`tc` per item; `assumption_only: true` when **no spec text backs the item** — it rests only on
+   open questions — so all of its cases are assumptions). Then regenerate the specs' titles: `uv run PLUGIN/scripts/cases_ts.py …` (test-run step 4).
 6. `status.json` → `{"step": "testcase-gen", "waiting_on": "testcase-audit"}`.
 7. Optional: summarise user-level scenarios in the `User cases` sheet only if the dev asks.
 

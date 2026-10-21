@@ -1,14 +1,15 @@
+name: qa-<project-slug>   # compose project per client project (never shared with another project)
 # Local MSSQL for /dev2-workflow:test-run (copied to qa/docker-compose.db.yml by setup).
 #   MSSQL_SA_PASSWORD=... docker compose -f qa/docker-compose.db.yml up -d
 services:
   qa-mssql:
     image: mcr.microsoft.com/mssql/server:2022-latest
-    container_name: qa-mssql
+    container_name: qa-<project-slug>-mssql   # setup fills the slug: one DB container per project
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?set MSSQL_SA_PASSWORD}
     ports:
-      - "${QA_DB_PORT:-1433}:1433"
+      - "127.0.0.1:${QA_DB_PORT:-1433}:1433"   # local only
     healthcheck:
       test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b
       interval: 5s

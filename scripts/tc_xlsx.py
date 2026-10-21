@@ -8,7 +8,7 @@ templates/Testcase_template.xlsx); a project with another template passes --layo
   uv run tc_xlsx.py write   <cases.json> <out.xlsx> [--template T] [--layout L] [--project P]
   uv run tc_xlsx.py results <results.json> <out.xlsx> --sheet S --round N [--date YYYY-MM-DD] [--layout L]
   uv run tc_xlsx.py read    <xlsx> --sheet S [--layout L]               -> cases JSON on stdout
-  uv run tc_xlsx.py relabel <template.xlsx> <out.xlsx> --lang en[,ja,vi] [--layout L]   (header language variant)
+  uv run tc_xlsx.py relabel <template.xlsx> <out.xlsx> --lang en[,ja,vi,ko] [--layout L]   (header language variant)
   uv run tc_xlsx.py layout                                               -> print the default layout JSON
   uv run tc_xlsx.py coverage <cases.json> [--na coverage.md] [--trace trace.json] -> spec item × kind matrix; exit 1 on gaps
 
@@ -39,18 +39,18 @@ DEFAULT_LAYOUT = {
     "cover": {"sheet": "Cover", "project": "H1", "title": "L14", "date": "BM1"},
 }
 LABELS = {  # header labels for relabel; a multi-language header joins them with a newline
-    "no": {"ja": "No.", "en": "No.", "vi": "STT"},
-    "large": {"ja": "大項目", "en": "Large item", "vi": "Hạng mục lớn"},
-    "medium": {"ja": "中項目", "en": "Medium item", "vi": "Hạng mục vừa"},
-    "small": {"ja": "小項目", "en": "Small item", "vi": "Hạng mục nhỏ"},
-    "pre": {"ja": "条件", "en": "Pre-condition", "vi": "Điều kiện"},
-    "data": {"ja": "データ", "en": "Data", "vi": "Dữ liệu"},
-    "steps": {"ja": "ステップ", "en": "Step", "vi": "Các bước"},
-    "expected": {"ja": "期待される返却結果", "en": "Expected result", "vi": "Kết quả mong đợi"},
-    "date": {"ja": "確認日", "en": "Test date", "vi": "Ngày test"},
-    "tester": {"ja": "確認者", "en": "Tester", "vi": "Người test"},
-    "result": {"ja": "比較結果", "en": "Test result", "vi": "Kết quả"},
-    "note": {"ja": "備考", "en": "Note", "vi": "Ghi chú"},
+    "no": {"ja": "No.", "en": "No.", "vi": "STT", "ko": "번호"},
+    "large": {"ja": "大項目", "en": "Large item", "vi": "Hạng mục lớn", "ko": "대항목"},
+    "medium": {"ja": "中項目", "en": "Medium item", "vi": "Hạng mục vừa", "ko": "중항목"},
+    "small": {"ja": "小項目", "en": "Small item", "vi": "Hạng mục nhỏ", "ko": "소항목"},
+    "pre": {"ja": "条件", "en": "Pre-condition", "vi": "Điều kiện", "ko": "사전 조건"},
+    "data": {"ja": "データ", "en": "Data", "vi": "Dữ liệu", "ko": "데이터"},
+    "steps": {"ja": "ステップ", "en": "Step", "vi": "Các bước", "ko": "절차"},
+    "expected": {"ja": "期待される返却結果", "en": "Expected result", "vi": "Kết quả mong đợi", "ko": "기대 결과"},
+    "date": {"ja": "確認日", "en": "Test date", "vi": "Ngày test", "ko": "테스트 일자"},
+    "tester": {"ja": "確認者", "en": "Tester", "vi": "Người test", "ko": "테스터"},
+    "result": {"ja": "比較結果", "en": "Test result", "vi": "Kết quả", "ko": "결과"},
+    "note": {"ja": "備考", "en": "Note", "vi": "Ghi chú", "ko": "비고"},
 }
 AUTO = "Auto"
 KINDS = ("happy", "edge", "boundary", "negative")
@@ -177,7 +177,8 @@ def read(path, sheet, L):
 
 def coverage(cases_path, na_path=None, trace_path=None):
     """Every spec item needs >=1 case of each kind, or an "n/a — reason" line in coverage.md:
-    `- S-04-15 negative: n/a — online feature, not this batch`  (kind `all` covers every kind)."""
+    `- S-04-15 negative: n/a — online feature, not this batch`  (kind `all` covers every kind).
+    An item with boundary cases needs >= 3 of them (below / at / above); else `- S-04-15 trio: n/a — reason`."""
     cases = [c for c in json.loads(Path(cases_path).read_text())["cases"] if not c.get("obsolete")]
     na = {}
     if na_path and Path(na_path).exists():
@@ -192,6 +193,9 @@ def coverage(cases_path, na_path=None, trace_path=None):
             if c.get("kind") in KINDS:
                 grid[s][c["kind"]] += 1
     gaps = [(i, k) for i in items for k in KINDS if not grid[i][k] and (i, k) not in na and (i, "all") not in na]
+    # a limit needs its trio together (an "at limit" case alone passes even with no limit implemented)
+    gaps += [(i, f"boundary trio ({grid[i]['boundary']}/3 per limit)") for i in items
+             if 0 < grid[i]["boundary"] < 3 and (i, "trio") not in na and (i, "all") not in na]
     print(f"{'spec item':<10} " + " ".join(f"{k:>8}" for k in KINDS))
     for i in items:
         cells = [("n/a" if (i, k) in na or (i, "all") in na else "-") if not grid[i][k] else str(grid[i][k]) for k in KINDS]

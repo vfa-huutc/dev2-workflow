@@ -65,8 +65,23 @@ def main():
         run_results.collect(run, d / "cases.json")
     c1 = next(c for c in json.loads((run / "results.json").read_text())["cases"] if c["id"] == "TC-buy-0001")
     assert c1["status"] == "Not test" and "does not match" in c1["reason"], c1
+    # a re-run pass (PW_PASS) adds its own report; the newest result per TC wins, the rest stay from the first pass
+    import os, time
+    rerun = {"suites": [{"specs": [{"title": "TC-buy-0003 ng", "tests": [{"status": "expected", "annotations": [], "results": [
+        res("passed", [("EXP: Error screen", False)])]}]}]}]}
+    (run / "pw-report-rerun1.json").write_text(json.dumps(rerun))
+    os.utime(run / "pw-report-rerun1.json", (time.time() + 5, time.time() + 5))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run, d / "cases.json")
+    by = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
+    assert by["TC-buy-0003"]["status"] == "OK" and by["TC-buy-0004"]["status"] == "Flaky", by["TC-buy-0003"]
+    (run / "pw-report-rerun1.json").unlink()
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run, d / "cases.json")
     page = (run / "report/index.html").read_text()
     assert "TC-buy-0004" in page and "evidence/TC-buy-0001/screenshot.png" in page
+    assert "<img class=thumb loading=lazy src='evidence/TC-buy-0001/screenshot.png'" in page  # screen visible in the table
+    assert "<details id='TC-buy-0003' open>" in page                                        # NG opens by default
     assert "evidence/TC-buy-0001/output_s3_qa-hulft_develop_%E4%BE%9D%E9%A0%BC_46B1051-20261120.txt" in page
     assert "<pre>a,b</pre>" in page and "connectSecApp://x" in page  # text/json evidence is inline, not a download
     import re as _re

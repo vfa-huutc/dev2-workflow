@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Set up dev2-workflow for the project repo it is run in - inspects the codebase, asks the dev what the code can't answer, and generates dev2-workflow.config.json, qa/profile.md, auth/DB helpers, local DB compose and the common-case checklist. Run once per project (re-run to update). Use when the user says setup / init dev2-workflow for this project.
+description: Set up dev2-workflow for the project repo it is run in - inspects the codebase, asks the dev only what the code can't answer (every item covered; values taken from the code, one confirmation table), and generates dev2-workflow.config.json, qa/profile.md, auth/DB helpers, local DB compose and the common-case checklist. Run once per project (re-run to update). Use when the user says setup / init dev2-workflow for this project.
 ---
 
 # setup
@@ -20,7 +20,15 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
 - **Existing manual test cases / specs** in the repo or paths the dev gives (for the checklist and the Excel template).
 - **Known profile**: if it matches a `PLUGIN/profiles/<name>/profile.md` (same auth/entry mechanism, bridge, error conventions), propose that profile.
 
-## 2. Ask the dev only what the code can't answer (one question at a time)
+**One mode: complete and fast.** Setup always covers every item below and every file in step 3 — nothing is skipped —
+but it does not ask what it can work out: each item gets the value found in step 1, else the recommended default.
+Ask only what the code cannot answer at all (local DB source, client language when no client file exists), in as few prompts as possible
+(up to 4 questions per prompt). Then show **one** table of every decided value with where it came from (file:line or
+"default") and let the dev correct any of them in a single reply before generating. The dev's code-change rules do not
+apply to setup's files — see conventions, "User rules written for code changes"; offer the CLAUDE.md note once if such a
+rule slowed setup down.
+
+## 2. Items to decide (from the code first; ask only the unanswerable ones)
 - Project display name (Cover sheet), and which repos are FE / BE.
 - **Client language** and the languages of client-facing files (Q&A, test case headers), e.g. `ja` + `en`, `en`, `vi`.
 - **Local DB source**: a dev dump (where from, e.g. a cloud backup; format `.bak` / `.sql(.gz)` / `pg_dump`; max age, default 7 days)
@@ -40,29 +48,50 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
 
 ## 3. Generate in WS (never in a repo)
 - Register WS: add `"<repo abs path>": "<WS abs path>"` to `~/.dev2-workflow/projects.json` (one entry per repo involved).
-- `repos` in config hold **absolute** repo paths; `start.*` point to workspace scripts (e.g. `qa/start-be.sh`) that `cd` into
-  the repo, load `WS/qa/<app>.local.env`, log to `WS/qa/run-<app>.log`, and restore any file the app regenerates on boot.
-- Local app env (`WS/qa/<app>.local.env`): start from the repo's `.env.example`, then add **every key found in the repo's real
+- `repos` in config hold **absolute** repo paths. Copy the stack scripts from `PLUGIN/templates/stack/` (they read the config;
+  edit only what the project needs):
+  - `start-app.sh` → `WS/qa/` — `qa/start-app.sh <name>` boots `start_apps.<name>` (cd repo, load its local env, project
+    Node, fake clock, log to `WS/qa/run-<name>.log`, restore files the app regenerates on boot);
+  - migrate source, by stack: **Node + TypeORM** → `migrate-typeorm.sh` as `WS/qa/migrate.sh`, `sync-schema.ts` →
+    `WS/qa/db/` (schema from the entities); **an app with its own migrate/seed commands** (Go, Rails, Laravel, Prisma,
+    Django…) → `migrate-cmds.sh` as `WS/qa/migrate.sh` + `db.migrate_cmds` in config + the engine's
+    `PLUGIN/templates/db/<type>/docker-compose.yml` as `WS/qa/docker-compose.db.yml` (fill `<project-slug>`);
+  - `localstack-init.cjs` → `WS/qa/db/` only if the app uses AWS (buckets, SES, Secrets Manager, SSM from `parameters.json`);
+  - `make_env.py` (run from PLUGIN) builds each `WS/qa/<app>.local.env` from `WS/qa/<app>.overrides.env`;
+  - **which DB container**: SQL Server and LocalStack are heavy, so they run once per machine in the **shared stack**
+    (`docker-compose.yml`, `mssql.conf`, `stack-certs.sh`, `stack.env.example` → `<WS parent>/_stack/`, skip if it
+    exists; fill `stack.env` (chmod 600), run `stack-certs.sh`; each project uses its own databases on it). Every other
+    engine (Postgres, MySQL, Redis…) gets the project's own compose project `qa-<project-slug>` in
+    `WS/qa/docker-compose.db.yml` (ports bound to 127.0.0.1, free ports chosen so nothing clashes). Never reuse a
+    container the dev runs for development (e.g. their own `*-dev` DB).
+- Local app env (`WS/qa/<app>.local.env`, via `make_env.py`): start from the repo's `.env.example`, then add **every key found in the repo's real
   `.env*` files** with a local or empty value (names only — never copy real values), point DBs/storage/mail at the local stack,
   disable notifications (check how the code treats an empty value — empty may mean "use defaults"), and add
   `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:9` + `NO_PROXY` for local hosts. Quote values with spaces so the file can be `source`d.
+  Neutralising also empties the BE's CORS allow-list (`enableCors({origin: [process.env.*_DOMAIN]})`): override the
+  FE's entry with the local FE origin (e.g. `ROBO_DOMAIN=http://127.0.0.1:5180`), or the UI fails with a generic error.
 - Cloud services the app calls (S3, SES, Secrets Manager, queues…): run them in LocalStack (pinned image) and point the SDK at it
   via `AWS_ENDPOINT_URL*` env (no code change); seed buckets/identities/secrets in a `WS/qa/db/*-init` script.
 - `dev2-workflow.config.json` — start from `PLUGIN/templates/project/dev2-workflow.config.json` (a known profile's own config if it has one):
-  `project, profile, language{client, docs}, repos, start, app_url, health_urls,
-  browser{device, viewport, user_agent, locale, timezone}, db{type, source, compose, container, name, restore | migrate,
-  dump_hint, max_age_days}, tests{repo, dir}, testcase_template, testcase_layout, testcase_reference, batch{run, input_dir, output_dir, logs} | null,
+  `project, profile, language{client, docs}, repos, start_apps{<name>{repo, env, cmd, port, health, restore[], clock, node}},
+  app_url, health_urls, browser{device, viewport, user_agent, locale, timezone}, db{type, source, compose, container, name,
+  restore | migrate, app_env, config_module, node, dump_hint, max_age_days}, tests{repo, dir}, testcase_template, testcase_layout, testcase_reference, batch{run, input_dir, output_dir, logs} | null,
   cloudflare{account_id, pages_project}, profile_settings{}`.
-- **Tests package in the repo**: `tests.repo` = the repo whose behaviour the tests verify (UI → FE repo, batch/API → BE repo),
+- **Tests package in the repo**: `tests.repo` = the repo whose behaviour the tests verify (UI → FE repo, batch/API → BE repo;
+  a feature with both UI and API cases → the FE repo, API cases use Playwright `request` against the BE),
   `tests.dir` = `tests/e2e-playwright` (a dedicated name, so it never collides with a project's existing `e2e/`, `test/` or `tests-e2e/`; if even that exists, ask). Copy `PLUGIN/templates/playwright/` → `<tests.repo>/tests/e2e-playwright/`
   (skip if it exists — reuse a teammate's committed one), write `tests/e2e-playwright/e2e.config.json` `browser`, then `npm install`,
-  `npx playwright install chromium`. Env for it → `WS/qa/e2e.env` (from `tests/e2e-playwright/.env.example`).
-- **Tooling check** (tests-in-repo rule 3): confirm the repo's unit-test runner, build tsconfig, lint and CI will not pick up
-  `tests/e2e-playwright/` (list test files with the runner, e.g. `npx jest --listTests | grep e2e-playwright/` must be empty). If one would, show the
+  `./node_modules/.bin/playwright install chromium`. Using `templates/aws/s3.ts` → also `npm install -D @aws-sdk/client-s3`
+  (`mail.ts` needs nothing extra). Env for it → `WS/qa/e2e.env` (from `tests/e2e-playwright/.env.example`).
+- **Tooling check** (tests-in-repo rule 3): confirm the repo's unit-test runner, **build** (the tsconfig `include` that
+  `next build` / `tsc` / `vite build` type-checks — `**/*.ts` takes the tests too and breaks CI, where the tests'
+  `node_modules` do not exist), lint and CI will not pick up
+  `tests/e2e-playwright/` (list test files with the runner, e.g. `./node_modules/.bin/jest --listTests | grep e2e-playwright/` must be empty; lint: `eslint` globs too). If one would, show the
   smallest exclude change and ask; never edit repo config silently.
 - **DB**:
-  - `mssql` / `mysql` / `postgres` (built in): copy `PLUGIN/templates/db/<type>/docker-compose.yml` → `qa/docker-compose.db.yml`
-    (set the image tag to the project's DB version), `db.ts` → `<tests.repo>/tests/e2e-playwright/helpers/db.ts`,
+  - `mssql` / `mysql` / `postgres` (built in): the DB server is the shared stack's (mssql there by default; for mysql /
+    postgres add the service from `PLUGIN/templates/db/<type>/docker-compose.yml` to `_stack/docker-compose.yml`, image tag =
+    the project's DB version), `db.ts` → `<tests.repo>/tests/e2e-playwright/helpers/db.ts`,
     `npm install -D $(cat PLUGIN/templates/db/<type>/deps.txt)`; dump source → `db.restore = "builtin:<type>"`.
   - other engines: write the same three things yourself following a built-in one as the pattern — same exported API
     (`query(sql, params)`, `snapshot(label, sql, params)`, `closeDb()`), a compose service for the same engine/version as
@@ -77,8 +106,10 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
     and syncs. Several entity classes mapping one table → sync the widest and ADD the other columns (union); FKs the engine
     rejects → drop FKs locally (note it). Tables reached only by raw SQL have no entity → `WS/qa/db/extra-ddl.sql`
     reconstructed from the code's SQL, marked as reconstructed, and a request to the dev for the real DDL.
-  - *TLS to the local DB*: a self-signed server cert is rejected by drivers with encrypt=true. Generate a `localhost` cert,
-    mount it into the DB container, and trust it for the app process only (`NODE_EXTRA_CA_CERTS`) — never the system store.
+  - *TLS to the local DB*: a self-signed server cert is rejected by drivers with encrypt=true. The shared stack mounts the
+    `localhost` cert from `stack-certs.sh`; trust it for the app process only (`NODE_EXTRA_CA_CERTS=<stack>/certs/mssql.pem`)
+    — never the system store. (A code flag like `trustServerCertificate: NODE_ENV==='x'` is an option only if that
+    `NODE_ENV` changes nothing else — check every use first.)
   - *Reference data the code needs* (holiday calendars — check every table the date service reads —, master codes) is
     seeded by the tests' `reset()` helper.
   - *"Now"-dependent logic* (batch dates, cutoffs, business days): preload `PLUGIN/templates/clock/fake-clock.cjs` in the
@@ -87,6 +118,13 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
   - *Datetimes*: the test DB helper must use the same UTC setting as the app's driver (TypeORM mssql: useUTC false) and the
     e2e env must set the app's `TZ`; send Date params as datetime2. Otherwise every seeded time is shifted.
   - *After a branch switch* install the repo's dependencies from its lockfile before booting.
+  - *Dead proxy side effects*: build-time downloads fail (e.g. `next/font/google` falls back to a system font — harmless,
+    note it); Go needs its module cache filled before the proxy is set (`go mod download` first), likewise other
+    package managers. These are the first hits of the outbound-hosts grep, not app traffic.
+  - *Apps that migrate/seed on boot*: still run `qa/migrate.sh` before the app so the schema exists when tests seed.
+  - *Node version*: run each app (and the schema sync) with the Node the project declares (`engines`, `.nvmrc`, Dockerfile,
+    CI) — set `"node": "24"` per app / for `db` in the config; the stack scripts put `~/.nvm/versions/node/v24.*/bin` first
+    in PATH. A newer Node breaks old transitive deps (pilot: Node 26 removed SlowBuffer → mssql could not even load).
   - *Call local binaries* (`./node_modules/.bin/<tool>`) in scripts and commands, not `npx` (shell wrappers can rewrite it).
   - *Files the app regenerates on boot* (e.g. GraphQL typings) are restored by the start script once the app is up.
   - *Mail*: LocalStack SES stores raw MIME — copy `PLUGIN/templates/aws/mail.ts` (decodes it, RFC 2047 subjects,
@@ -99,16 +137,17 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
   found (reuse the existing e2e helper logic) — one function that returns a logged-in page or the auth params tests need.
 - `qa/profile.md` — known profile → copy its `profile.md` (and its `Testcase_reference.xlsx` → `qa/` if present); otherwise
   write one with the same sections: Auth, Extra checkpoints, Native bridge (or "none"), Error conventions, Test case style,
-  Q&A language rules, Data (main tables, seed approach), Things that cannot be automated.
+  Q&A language rules, Data (main tables, seed approach), Reset hooks (state outside the DB a test must clear, with the
+  command — e.g. `docker exec qa-<slug>-redis redis-cli FLUSHDB` for rate limits), Things that cannot be automated.
 - `qa/common-cases.md` — known profile → its checklist; otherwise `PLUGIN/templates/project/common-cases.md` filled from
   the patterns that repeat in the existing manual test cases (ask for the file) and the spec's common error rules.
 - Run the stack once and grep the app log for outbound hosts; any internet call → neutralise its env key and re-run.
 
 ## 4. Verify
-- `cd <tests.repo>/tests/e2e-playwright && npx tsc --noEmit -p .` passes.
+- `cd <tests.repo>/tests/e2e-playwright && ./node_modules/.bin/tsc --noEmit -p .` passes.
 - Fill `WS/qa/e2e.env`, then run the example spec against the running app:
-  `RUN_DIR=<WS>/run-setup SPEC_DIR=specs/_example npx playwright test` — it must open the app with the configured device.
-- DB: `docker compose -f qa/docker-compose.db.yml up -d --wait`, then a `SELECT 1`-style check through `helpers/db.ts`.
+  `RUN_DIR=<WS>/run-setup SPEC_DIR=specs/_example ./node_modules/.bin/playwright test` — it must open the app with the configured device.
+- DB: `qa/migrate.sh` (migrate source) or the shared stack `up -d --wait` + restore (dump source), then a `SELECT 1`-style check through `helpers/db.ts`.
 - Batch/API projects: a smoke spec that triggers one batch/endpoint end to end (`specs/_smoke/`), and passes.
 - `git status --short` of every repo is unchanged from step 1, except the new untracked `tests/e2e-playwright/` in `tests.repo`.
   Tell the dev to review and commit `tests/e2e-playwright/` (never commit for them unless asked).

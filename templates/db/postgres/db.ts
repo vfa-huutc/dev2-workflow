@@ -16,9 +16,10 @@ function getPool(): pg.Pool {
 
 /** Same API as the other DB helpers: query('SELECT * FROM t WHERE id = @id', { id: 1 }). */
 export async function query<T = Record<string, unknown>>(text: string, params: Record<string, unknown> = {}): Promise<T[]> {
-  // ponytail: naive @name -> $n rewrite; does not skip "@" inside string literals.
+  // @name -> driver placeholder; string literals ('a@b.c') and unknown @words are left as they are
   const values: unknown[] = [];
-  const sql = text.replace(/@(\w+)/g, (_, k: string) => (values.push(params[k]), `$${values.length}`));
+  const sql = text.replace(/'(?:[^']|'')*'|@(\w+)/g, (m, k?: string) =>
+    k === undefined || !(k in params) ? m : (values.push(params[k]), `$${values.length}`));
   return (await getPool().query(sql, values)).rows as T[];
 }
 

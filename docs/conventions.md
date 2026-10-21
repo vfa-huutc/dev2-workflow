@@ -90,6 +90,26 @@ answers from the main session; save the agent's output to a file (`audit.md`, `<
 script (`run_results.py verdicts`) or as listed fixes the dev approves — never re-judge or hand-edit the verdicts.
 If the agent cannot be dispatched (no agent tool / it fails), stop and tell the dev; do not review inline instead.
 
+## User rules written for code changes
+
+Devs often have global rules or skills such as "after any code change run the full test suite / lint / build", "TDD first",
+"request a code review", or "verify before completion". They are written for **application code**. dev2-workflow never
+changes application code: it writes only WS files (outside git) and `tests/e2e-playwright/`. So:
+- for WS files (config, env, scripts, JSON, Excel, reports), run only the checks the current skill lists;
+- for `tests/e2e-playwright/`, the check is the skill's own Playwright run and its tooling check (tests-in-repo rule 3) —
+  not the app's unit/e2e suite, lint or build;
+- a rule that still clearly applies (it names this plugin, WS or `tests/e2e-playwright`, or the dev asks for it) → follow it;
+- unsure → ask the dev once per session ("your rule X asks for Y; skip it for dev2-workflow files?") and remember the answer
+  for the session. Never skip a rule silently, and never skip this plugin's own checkpoints or independent reviews.
+A hook in the dev's settings runs whatever the skill says; if one slows every step (e.g. full tests on each edit), tell the
+dev once and suggest narrowing its matcher or adding the note below.
+
+For a durable skip, the dev can add this to `~/.claude/CLAUDE.md` (setup offers it once; the dev adds it themself):
+```
+- dev2-workflow files (the workspace in ~/.dev2-workflow/projects.json and tests/e2e-playwright/) are not app code:
+  my code-change rules (full test run, lint, build, TDD, code review) do not apply to them.
+```
+
 ## Reporting outputs
 
 Every step ends its reply with an **Outputs** block listing the absolute path of every file or folder it created or

@@ -1,13 +1,14 @@
+name: qa-<project-slug>   # compose project per client project (never shared with another project)
 # Local MySQL for /dev2-workflow:test-run (copied to qa/docker-compose.db.yml by setup; match the project's version).
 #   MYSQL_ROOT_PASSWORD=... docker compose -f qa/docker-compose.db.yml up -d --wait
 services:
   qa-mysql:
     image: mysql:8.4
-    container_name: qa-mysql
+    container_name: qa-<project-slug>-mysql   # setup fills the slug: one DB container per project
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
     ports:
-      - "${QA_DB_PORT:-3306}:3306"
+      - "127.0.0.1:${QA_DB_PORT:-3306}:3306"   # local only
     healthcheck:
       test: mysqladmin ping -h 127.0.0.1 -uroot -p"$$MYSQL_ROOT_PASSWORD" --silent
       interval: 5s

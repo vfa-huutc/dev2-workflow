@@ -7,19 +7,25 @@ Copied to `qa/profile.md` by setup. `test-run` and `testcase-gen` read it for pr
 - Valid `id80` = GraphQL `encrypt(sessionKey, inputString)` → `helpers/auth.ts` `encrypt()`; launch URL via `launchUrl()`.
 - Invalid variants: `id80Variants()` (empty, 79/81 chars, tampered). "Issued > 48h ago": read the BE decrypt code in
   `repos.be` (robo-advisor module) for the plaintext layout, build it with an old timestamp, then `encrypt()`.
-- `wolfSessionKey`: locally any non-empty value works. If an API under test validates it, `API_WOLF_SESSION_KEY` (dummy
-  lambda URL) must be set in `the e2e env (workspace qa/e2e.env or tests/e2e-playwright/.env)`.
+- `wolfSessionKey`: must be exactly **56 chars** (any 56-char string passes decrypt and the guard — decrypt is local, no WOLF
+  call). APIs that forward it to WOLF/WB4 (e.g. robo trading power `ROBO_WB4_URL`) need a local stub or the dummy-lambda URL
+  (`API_WOLF_SESSION_KEY` in `WS/qa/e2e.env`).
+- `encrypt` stamps the current `MMDDhh` (12-hour `hh`, no year): a token minted in the afternoon reads ~12h older; set the
+  BE fake clock for 48h cases instead of hand-building tokens when possible.
 
 ## Extra checkpoint (test-run)
-- **Before any case that needs a real wolfSessionKey**: if `API_WOLF_SESSION_KEY` is empty, stop and ask the dev to set the
-  dummy-lambda URL. Never call a staging/production WOLF endpoint.
+- **Before any case whose API forwards wolfSessionKey to WOLF/WB4**: if neither a local stub nor `API_WOLF_SESSION_KEY` is
+  set, stop and ask the dev for the dummy-lambda URL. Never call a staging/production WOLF endpoint.
 
 ## Native bridge
+- Mobile-only router guard: set `browser.user_agent` to a mobile UA or navigation stalls.
 - The webview calls native through `connectSecApp://…` links → `stubNative(page, profile_settings.native_scheme)` before
   `goto`; assert/attach with `nativeCalls(page)`. Flows that need the real native app → `notTest()`.
 
 ## Error conventions
-- Common errors `CO-990` (missing/empty param), `CO-991` (wrong length), `CO-994` (token endpoint failed ×3) — see `qa/common-cases.md`.
+- Common errors `CO-990` (missing param / wolfSessionKey not 56), `CO-991` (id empty or not 80), `CO-992` (decrypt failed),
+  `CO-993` (id issued > 48h ago), `CO-994` (token endpoint failed ×3), `CO-999` (unexpected) — see `qa/common-cases.md`.
+- The error screen reads its message from sessionStorage `msg_error`, not the URL; assert the rendered text.
 - Error-log expectations: query the BE log table/file if reachable locally, else `notTest('log not accessible')`.
 
 ## Test case style

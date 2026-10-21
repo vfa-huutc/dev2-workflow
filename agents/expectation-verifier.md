@@ -14,4 +14,6 @@ For every case with status `OK` or `Flaky`:
 - Ignore videos/traces unless a still image is missing.
 
 Output JSON only: `{"cases": [{"id": "...", "verdict": "confirmed" | "unconfirmed", "reason": "which expectation is not shown and why"}]}`.
+Write it to the output path you are given (`cat > <path> <<'EOF'` via Bash), check it parses (`python3 -m json.tool <path>`),
+then reply with the path and the confirmed / unconfirmed counts only.
 Be strict: when in doubt, `unconfirmed`.

@@ -9,7 +9,8 @@
 
 --lang = config "language.docs" (first = client language); headers and the question cell follow it.
 questions.json: {"questions": [{"no": "Q-001", "target": "...", "spec_ref": "...", "type": "Unclear",
-  "question": {"ja": "...", "en": "..."}, "assumption": "...", "priority": "High", "impacted_tc": "TC-...; TC-..."}]}
+  "question": {"ja": "...", "en": "..."}, "assumption": "...", "priority": "High", "impacted_tc": "TC-...; TC-...",
+  "items": ["S-01-03"]}]}   # spec items the question is about (links trace.json before cases exist)
 
 Rows are matched by No. Answer / answerer / date / status written by humans are never overwritten.
 """
@@ -21,17 +22,17 @@ from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 from openpyxl.worksheet.datavalidation import DataValidation
 
 HEAD = [  # (key, {lang: header}, width)
-    ("no", {"ja": "No.", "en": "No.", "vi": "STT"}, 8),
-    ("target", {"ja": "対象", "en": "Target", "vi": "Đối tượng"}, 24),
-    ("spec_ref", {"ja": "参照箇所", "en": "Spec ref", "vi": "Vị trí spec"}, 22),
-    ("type", {"ja": "分類", "en": "Type", "vi": "Loại"}, 14),
-    ("question", {"ja": "質問", "en": "Question", "vi": "Câu hỏi"}, 60),
-    ("assumption", {"ja": "当方の想定", "en": "Our assumption", "vi": "Giả định của team"}, 40),
-    ("priority", {"ja": "優先度", "en": "Priority", "vi": "Ưu tiên"}, 10),
-    ("answer", {"ja": "回答", "en": "Answer", "vi": "Trả lời"}, 50),
-    ("answered_by", {"ja": "回答者・回答日", "en": "Answered by / date", "vi": "Người trả lời / ngày"}, 18),
-    ("status", {"ja": "ステータス", "en": "Status", "vi": "Trạng thái"}, 12),
-    ("impacted_tc", {"ja": "影響TC", "en": "Impacted TC", "vi": "TC bị ảnh hưởng"}, 24),
+    ("no", {"ja": "No.", "en": "No.", "vi": "STT", "ko": "번호"}, 8),
+    ("target", {"ja": "対象", "en": "Target", "vi": "Đối tượng", "ko": "대상"}, 24),
+    ("spec_ref", {"ja": "参照箇所", "en": "Spec ref", "vi": "Vị trí spec", "ko": "참조 위치"}, 22),
+    ("type", {"ja": "分類", "en": "Type", "vi": "Loại", "ko": "분류"}, 14),
+    ("question", {"ja": "質問", "en": "Question", "vi": "Câu hỏi", "ko": "질문"}, 60),
+    ("assumption", {"ja": "当方の想定", "en": "Our assumption", "vi": "Giả định của team", "ko": "당사 가정"}, 40),
+    ("priority", {"ja": "優先度", "en": "Priority", "vi": "Ưu tiên", "ko": "우선순위"}, 10),
+    ("answer", {"ja": "回答", "en": "Answer", "vi": "Trả lời", "ko": "답변"}, 50),
+    ("answered_by", {"ja": "回答者・回答日", "en": "Answered by / date", "vi": "Người trả lời / ngày", "ko": "답변자 / 일자"}, 18),
+    ("status", {"ja": "ステータス", "en": "Status", "vi": "Trạng thái", "ko": "상태"}, 12),
+    ("impacted_tc", {"ja": "影響TC", "en": "Impacted TC", "vi": "TC bị ảnh hưởng", "ko": "영향 TC"}, 24),
 ]
 COL = {k: i + 1 for i, (k, _, _) in enumerate(HEAD)}
 HUMAN = ("answer", "answered_by", "status")

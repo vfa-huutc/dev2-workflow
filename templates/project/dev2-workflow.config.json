@@ -1,28 +1,78 @@
 {
   "project": "<PROJECT DISPLAY NAME>",
   "profile": null,
-  "language": { "client": "ja", "docs": ["ja", "en"] },
-  "repos": { "fe": "/abs/path/to/fe-repo", "be": "/abs/path/to/be-repo" },
-  "tests": { "repo": "/abs/path/to/repo-the-tests-verify", "dir": "tests/e2e-playwright" },
-  "start": { "be": "qa/start-be.sh", "fe": "qa/start-fe.sh" },
+  "language": {
+    "client": "<client language code, from client files>",
+    "docs": [
+      "<client language>",
+      "en"
+    ]
+  },
+  "repos": {
+    "fe": "/abs/path/to/fe-repo",
+    "be": "/abs/path/to/be-repo"
+  },
+  "tests": {
+    "repo": "/abs/path/to/repo-the-tests-verify",
+    "dir": "tests/e2e-playwright"
+  },
+  "start_apps": {
+    "be": {
+      "repo": "/abs/path/to/be-repo",
+      "env": "qa/be.local.env",
+      "cmd": "<BE start command, e.g. ./node_modules/.bin/nest start | go run ./cmd/api>",
+      "port": 3000,
+      "health": "http://localhost:3000/health",
+      "restore": [],
+      "clock": false,
+      "node": "<engines/.nvmrc major, omit for non-Node>"
+    },
+    "fe": {
+      "repo": "/abs/path/to/fe-repo",
+      "env": "qa/fe.local.env",
+      "cmd": "<FE dev command, e.g. ./node_modules/.bin/vite --port 5173 --strictPort --host 127.0.0.1>",
+      "port": 5173,
+      "health": "http://127.0.0.1:5173",
+      "node": "<engines/.nvmrc major, omit for non-Node>"
+    }
+  },
   "app_url": "http://localhost:5173",
-  "health_urls": ["http://localhost:5173", "http://localhost:3000/health"],
-  "browser": { "device": "desktop", "viewport": [1440, 900], "user_agent": null, "locale": "ja-JP", "timezone": "Asia/Tokyo" },
+  "health_urls": [
+    "http://localhost:5173",
+    "http://localhost:3000/health"
+  ],
+  "browser": {
+    "device": "desktop",
+    "viewport": [
+      1440,
+      900
+    ],
+    "user_agent": null,
+    "locale": null,
+    "timezone": null
+  },
   "db": {
     "type": "mssql | mysql | postgres",
     "source": "dump | migrate",
-    "compose": "qa/docker-compose.db.yml",
+    "compose": "../_stack/docker-compose.yml (shared) | qa/docker-compose.db.yml",
     "container": "qa-db",
     "name": "app_dev",
     "restore": "builtin:<type> | qa/restore-db.sh",
-    "migrate": "qa/migrate.sh",
+    "migrate": "qa/migrate.sh (from migrate-typeorm.sh or migrate-cmds.sh)",
     "dump_hint": "Where the dev gets the latest dev dump",
-    "max_age_days": 7
+    "max_age_days": 7,
+    "app_env": "qa/be.local.env",
+    "config_module": "<TypeORM options module, migrate-typeorm only>",
+    "node": "<Node major, migrate-typeorm only>",
+    "migrate_cmds": []
   },
   "testcase_template": null,
   "testcase_layout": null,
   "testcase_reference": null,
   "batch": null,
-  "cloudflare": { "account_id": "68ade6e915535e84a24015c51b90317b", "pages_project": "qa-report-<project-slug>" },
+  "cloudflare": {
+    "account_id": "68ade6e915535e84a24015c51b90317b",
+    "pages_project": "qa-report-<project-slug>"
+  },
   "profile_settings": {}
 }

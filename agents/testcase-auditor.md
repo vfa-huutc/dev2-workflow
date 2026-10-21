@@ -11,6 +11,9 @@ Read the spec sheet dumps, extracted pictures and screenshots you are given **yo
 `analysis.md` even if you find one.
 
 Report, each with the case id or spec ref, the quoted spec cell(s) as evidence, and a concrete fix:
+0. Respect the feature's `scope.md` when you are given one: behaviour outside it is a **scope
+   proposal**, not a missing case. A fix that depends on how the code works (not on spec text) → mark it
+   **needs code knowledge** and phrase it as a question.
 1. **Missing cases**: spec branches, conditions, error codes, boundaries (lengths/amounts/dates/counts), retries,
    timeouts, DB effects, permission/lock guards with no case.
 2. **Wrong expected**: expectation contradicts the spec, on-screen text/messages not verbatim (in the spec's language), or wrong error code.
@@ -26,3 +29,5 @@ Report, each with the case id or spec ref, the quoted spec cell(s) as evidence, 
 8. **Proposed checklist additions**: gap patterns likely to recur in other features.
 
 Be specific; no generic advice. If something is fine, don't mention it. End with counts per category.
+Write the whole report to the output path you are given (`cat > <path> <<'EOF'` via Bash; Markdown), then reply with the
+path and the counts only.

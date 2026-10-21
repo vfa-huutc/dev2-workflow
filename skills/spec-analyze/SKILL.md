@@ -19,7 +19,8 @@ inside WS. No workspace → tell the dev to run `/dev2-workflow:setup` first and
      changed (client version tags): `uv run PLUGIN/scripts/spec_diff.py qa/<feature>/spec/<file> --tag v1.5 --sheet "<sheet>"`.
      Rows marked `[red]` / `[fill …]` are likely recent changes — check them first and quote them in `analysis.md`.
    - PDF / images: Read tool, page by page. Word (.docx): the `docx` skill if available, else ask for a PDF export.
-   - Markdown / text: read directly.
+   - Markdown / text: copy each file with line numbers (`nl -ba f.md > spec/excerpts/<docNo>_<name>.txt`, docNo 01, 02 …);
+     items and refs cite `<docNo> L<n>` so the auditor can quote them.
    - Figma: the Figma connector if connected (frames + text), else ask for exported PNG/PDF of each frame.
    - Wiki / ticket pages (Confluence, Backlog, Redmine…): the matching connector if connected, else ask for a PDF export.
    Copy every source file into `qa/<feature>/spec/`; record source + version/date in `analysis.md`.
@@ -32,7 +33,12 @@ inside WS. No workspace → tell the dev to run `/dev2-workflow:setup` first and
    `<sheetNo>_<range>.png`. Also look at pictures on hidden draft sheets of the same batch: they may fill gaps the
    picked sheet leaves blank.
    Read any screenshots provided. Do not analyse an area whose screenshot is missing — mark it.
-5. **Write `analysis.md`**: per spec item `S-<sheetNo>-<nn>` (non-Excel: `S-<pageNo>-<nn>`): title, source ref (sheet + cells),
+   **No client spec** (only developer docs, tickets, READMEs, or the code): say so at the top of `analysis.md` and to the
+   dev. Requirements come only from the written docs; behaviour found only in code (validation limits, messages) is
+   **not** a requirement — list it under `## Unclear` as a question ("the code does X; is that intended?"). Agree the
+   scope with the dev (which endpoints / screens, in or out) and write it to `qa/<feature>/scope.md` (in scope / out of scope lists);
+   the auditor gets that file. Any feature may have one; with no client spec it is required.
+5. **Write `analysis.md`**: per spec item `S-<sheetNo>-<nn>` (PDF: `S-<pageNo>-<nn>`, Markdown/text: `S-<docNo>-<nn>`): title, source ref (sheet + cells),
    type `UI | API | Batch | Native` (native mobile app screens), flow/steps, inputs & params, DB tables (read/write, keys), branches & conditions, error codes + exact messages,
    external calls & retries. End with `## Visuals` (each: `image: provided|missing`) and `## Unclear` (raw notes for qa-questions).
    Quote on-screen text and messages verbatim in the spec's language.

@@ -23,15 +23,18 @@ const [width, height] = b.viewport ?? (mobile ? [375, 812] : [1440, 900]);
 
 // RUN_DIR / SPEC_DIR are set by /dev2-workflow:test-run (RUN_DIR lives in the workspace, never in the repo).
 const runDir = process.env.RUN_DIR ?? join(ws ?? here, 'run-local');
+// PW_PASS=-rerun1 for a re-run of some tests: its own report + outputs, so the first pass's evidence is kept
+// (run_results.py collect merges every pw-report*.json, newest result per TC wins).
+const pass = process.env.PW_PASS ?? '';
 
 export default defineConfig({
   testDir: process.env.SPEC_DIR ?? 'specs',
   testMatch: '**/*.pw.ts', // not *.spec.ts: the repo's own jest/vitest would pick those up
-  outputDir: `${runDir}/pw`,
+  outputDir: `${runDir}/pw${pass}`,
   // Flaky guard: a failed test is re-run once; NG then OK is reported as "flaky".
   retries: 1,
   workers: 1, // one shared local DB
-  reporter: [['json', { outputFile: `${runDir}/pw-report.json` }], ['list']],
+  reporter: [['json', { outputFile: `${runDir}/pw-report${pass}.json` }], ['list']],
   use: {
     ...devices['Desktop Chrome'],
     baseURL: process.env.APP_URL,

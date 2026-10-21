@@ -1,0 +1,31 @@
+# dev2-workflow shared local stack (one per machine): MSSQL (each project = its own databases) + LocalStack.
+#   docker compose -p qa --env-file stack.env -f docker-compose.yml up -d --wait
+services:
+  qa-mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: qa-mssql
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?set MSSQL_SA_PASSWORD}
+    ports:
+      - "127.0.0.1:${QA_DB_PORT:-1433}:1433"   # local only
+    # Local TLS cert for CN=localhost so the BE (tedious, encrypt=true) can verify it via NODE_EXTRA_CA_CERTS,
+    # without code changes or touching the system trust store. Generate once with stack-certs.sh.
+    volumes:
+      - ./certs:/var/opt/mssql/certs:ro
+      - ./mssql.conf:/var/opt/mssql/mssql.conf:ro
+    healthcheck:
+      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b
+      interval: 5s
+      retries: 30
+  qa-localstack:
+    image: localstack/localstack:3.8.1
+    container_name: qa-localstack
+    environment:
+      SERVICES: s3,ses,secretsmanager,ssm
+    ports:
+      - "127.0.0.1:4566:4566"   # local only
+    healthcheck:
+      test: curl -sf http://localhost:4566/_localstack/health
+      interval: 5s
+      retries: 30

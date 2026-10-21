@@ -114,7 +114,8 @@ def main():
         rc = tc_xlsx.coverage(d / "cov.json")
     text = out_.getvalue()
     assert rc == 1 and "S-01-01 edge" in text and "unlabelled" in text and "cases without a valid kind (1): e" in text, text
-    (d / "coverage.md").write_text("- S-01-01 edge: n/a — no optional inputs\n- S-01-02 all: n/a — informational item\n")
+    assert "S-01-01 boundary trio (1/3 per limit)" in text, text   # one boundary case is not a trio
+    (d / "coverage.md").write_text("- S-01-01 edge: n/a — no optional inputs\n- S-01-02 all: n/a — informational item\n- S-01-01 trio: n/a — value is an enum, no numeric limit\n")
     cov["cases"] = [c for c in cov["cases"] if c["id"] != "e"]
     (d / "cov.json").write_text(json.dumps(cov))
     with contextlib.redirect_stdout(io.StringIO()):

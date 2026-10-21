@@ -9,17 +9,39 @@
     ]
   },
   "repos": {
-    "fe": "../RoboAdvisor",
-    "be": "../PublicService_BE"
+    "fe": "/abs/path/to/RoboAdvisor",
+    "be": "/abs/path/to/PublicService_BE"
   },
-  "start": {
-    "be": "cd ../PublicService_BE && yarn start:dev",
-    "fe": "cd ../RoboAdvisor && yarn dev"
+  "tests": {
+    "repo": "/abs/path/to/RoboAdvisor",
+    "dir": "tests/e2e-playwright"
   },
-  "app_url": "http://localhost:5173",
+  "start_apps": {
+    "be": {
+      "repo": "/abs/path/to/PublicService_BE",
+      "env": "qa/ps-be.local.env",
+      "cmd": "./node_modules/.bin/nest start",
+      "port": 3020,
+      "health": "http://localhost:3020/graphql",
+      "restore": [
+        "src/app/graphql/graphql.schema.ts"
+      ],
+      "clock": true,
+      "node": "24"
+    },
+    "fe": {
+      "repo": "/abs/path/to/RoboAdvisor",
+      "env": "qa/fe.local.env",
+      "cmd": "./node_modules/.bin/vite --port 5180 --strictPort --host 127.0.0.1",
+      "port": 5180,
+      "health": "http://127.0.0.1:5180",
+      "node": "24"
+    }
+  },
+  "app_url": "http://127.0.0.1:5180",
   "health_urls": [
-    "http://localhost:5173",
-    "http://localhost:3000/graphql"
+    "http://127.0.0.1:5180",
+    "http://localhost:3020/graphql"
   ],
   "browser": {
     "device": "mobile",
@@ -33,24 +55,28 @@
   },
   "db": {
     "type": "mssql",
-    "source": "dump",
-    "compose": "qa/docker-compose.db.yml",
+    "source": "migrate | dump (ask the dev)",
+    "compose": "../_stack/docker-compose.yml",
     "container": "qa-mssql",
     "name": "robo_dev",
     "restore": "builtin:mssql",
     "dump_hint": "Download the latest dev .bak from Azure (dev DB) to ~/Downloads",
-    "max_age_days": 7
+    "max_age_days": 7,
+    "migrate": "qa/migrate.sh",
+    "app_env": "qa/ps-be.local.env",
+    "config_module": "src/configs/db/msSql",
+    "node": "24"
   },
   "testcase_template": null,
   "testcase_layout": null,
   "testcase_reference": "qa/Testcase_reference.xlsx",
+  "batch": null,
   "cloudflare": {
     "account_id": "68ade6e915535e84a24015c51b90317b",
     "pages_project": "qa-report-roboadvisor"
   },
   "profile_settings": {
-    "graphql_url": "http://localhost:3000/graphql",
+    "graphql_url": "http://localhost:3020/graphql",
     "native_scheme": "connectSecApp://"
-  },
-  "batch": null
+  }
 }
