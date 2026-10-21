@@ -28,7 +28,9 @@ def main():
     assert a["name"] == "Batch A_v1.5" and a["cells"] == 4 and a["state"] == "visible" and a["struck"] == 1
     assert [v["kind"] for v in a["visuals"]] == ["chart"] and a["visuals"][0]["from"] == "D5", a["visuals"]
     assert b["state"] == "hidden" and b["visuals"] == []
-    assert (d / "out" / a["file"]).read_text() == "A1\tWB4FILE_TRANS_REQUEST\nB3\t5\nC4\t~~removed rule~~\nC5\tkept [comment: ask client]"
+    assert (d / "out" / a["file"]).read_text() == "\n".join([
+        'row 1: A="WB4FILE_TRANS_REQUEST"', 'row 3: B="5"', 'row 4: C="~~removed rule~~"',
+        'row 5: C="kept [comment: ask client]"', "  chart at D5: (no text — needs a screenshot)"]), (d / "out" / a["file"]).read_text()
     print("ok")
 
 

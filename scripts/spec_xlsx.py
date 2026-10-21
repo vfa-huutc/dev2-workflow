@@ -7,10 +7,12 @@
 
   uv run spec_xlsx.py <spec.xlsx> <out_dir>
 
-Writes <out_dir>/index.json and <out_dir>/sheets/NN_<name>.txt ("A1\tvalue" per non-empty cell).
-Cell text keeps strikethrough as ~~text~~ (struck = removed by the client) and comments as " [comment: …]"
-(cell reading shared with spec_diff.py). Embedded pictures are extracted to <out_dir>/images/ so they can be read
-directly; shapes, charts and groups still need a screenshot from the dev.
+Writes <out_dir>/index.json and <out_dir>/sheets/NN_<name>.txt — read the same way spec_diff.py reads (Long's engine):
+  row 19: A="…" | E="…"                       one line per non-empty row, cells by column letter
+    shape at AC113: "…"                         text boxes / shapes, full text, right after the row they sit on
+    picture at N217: images/01_N217.png         embedded pictures, extracted — read them directly
+    chart at D5–H20: (no text — needs a screenshot)
+Cell and shape text keep strikethrough as ~~text~~ (struck = removed by the client) and comments as " [comment: …]".
 index.json: {"sheets": [{"no", "name", "state", "dims", "cells", "struck", "file",
              "visuals": [{"kind": "image|shape|chart|group|connector", "from": "B12", "to": "H30", "text": "...",
                           "file": "images/04_B12.png" (pictures only)}]}]}
@@ -19,11 +21,10 @@ import json, posixpath, re, sys, zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-import openpyxl
 from openpyxl.utils import get_column_letter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from spec_diff import cell_text, shape_text, walk  # noqa: E402  (strike/comment-aware reading, by Long)
+from spec_diff import Book, q, row_summary, shape_text, walk  # noqa: E402  (spec reading engine by Long)
 
 NS = {
     "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -77,7 +78,7 @@ def visuals_by_sheet(path, images_dir=None):
                     k = KINDS[body.tag.split("}")[-1]]
                     text = shape_text(body) if k in ("shape", "group") else ""
                     v = {"kind": k, "from": cell(anchor.find("xdr:from", NS)), "to": cell(anchor.find("xdr:to", NS)),
-                         "text": text[:300]}
+                         "text": text}
                     blip = body.find(".//a:blip", NS) if k == "image" else None
                     media = drels.get(blip.get(f"{{{NS['r']}}}embed"), (None, None))[1] if blip is not None else None
                     if images_dir and media in names:
@@ -98,21 +99,26 @@ def main(spec, out_dir):
     out = Path(out_dir)
     (out / "sheets").mkdir(parents=True, exist_ok=True)
     vis = visuals_by_sheet(spec, out / "images")
-    wb = openpyxl.load_workbook(spec, data_only=True, rich_text=True)
+    book = Book(spec)
     index = []
-    for no, ws in enumerate(wb.worksheets, 1):
-        lines = []
-        for row in ws.iter_rows():
-            for c in row:
-                if c.value is not None or c.comment is not None:
-                    t = cell_text(c).strip()
-                    if t:
-                        lines.append(f"{c.coordinate}\t{t}")
+    row_of = lambda ref: int(re.sub(r"^[A-Z]+", "", ref)) if ref and re.match(r"^[A-Z]+\d+$", ref) else 0
+    for no, ws in enumerate(book.wb.worksheets, 1):
+        rows, shapes, _ = book.sheet(ws.title)
+        entries = [(r.where, 0, f"row {r.where}: {row_summary(r)}") for r in rows if r.cells]
+        entries += [(row_of(s.where), 1, f"  shape at {s.where}: {q(s.sig)}") for s in shapes]
+        for v in vis.get(ws.title, []):
+            span = f"{v['from']}–{v['to']}" if v.get("to") else v["from"]
+            if v.get("file"):
+                entries.append((row_of(v["from"]), 2, f"  picture at {v['from']}: {v['file']}"))
+            elif v["kind"] in ("chart", "group", "connector") or (v["kind"] == "image" and not v.get("file")):
+                entries.append((row_of(v["from"]), 2, f"  {v['kind']} at {span}: (no text — needs a screenshot)"))
+        lines = [l for _, _, l in sorted(entries, key=lambda e: (e[0], e[1]))]
+        cells = sum(len(r.cells) for r in rows)
+        struck = sum("~~" in t for r in rows for t in r.cells.values()) + sum("~~" in s.sig for s in shapes)
         fname = f"sheets/{no:02d}_{re.sub(r'[^0-9A-Za-z._-]+', '_', ws.title)}.txt"
         (out / fname).write_text("\n".join(lines), encoding="utf-8")
         index.append({"no": no, "name": ws.title, "state": ws.sheet_state, "dims": ws.dimensions,
-                      "cells": len(lines), "struck": sum("~~" in l for l in lines), "file": fname,
-                      "visuals": vis.get(ws.title, [])})
+                      "cells": cells, "struck": struck, "file": fname, "visuals": vis.get(ws.title, [])})
     (out / "index.json").write_text(json.dumps({"spec": str(spec), "sheets": index}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"dump: {(out / 'index.json').resolve()}  (sheets: {(out / 'sheets').resolve()}/)")
     if any(v.get("file") for s in index for v in s["visuals"]):

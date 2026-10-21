@@ -27,7 +27,7 @@ qa/e2e.env                       # env for the repo's tests/e2e-playwright/ test
 qa/<feature>/
   status.json                    # {"step": "...", "waiting_on": "...", "since": "ISO date", "notes": "..."}
   spec/                          # input spec copy; spec/images/ = screenshots from the dev
-  spec/dump/                     # spec_xlsx.py output (index.json + sheets/*.txt)
+  spec/dump/                     # spec_xlsx.py output: index.json, sheets/*.txt (row lines + shapes/pictures), images/
   analysis.md
   trace.json
   QA_<feature>.xlsx  qa.json
