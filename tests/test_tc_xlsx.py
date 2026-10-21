@@ -98,6 +98,27 @@ def main():
     run("relabel", str(tc_xlsx.TEMPLATE), str(en), "--lang", "en")
     ws = openpyxl.load_workbook(en)["_TEMPLATE"]
     assert ws["H3"].value == "Expected result" and ws["K3"].value == "Test result" and ws["A3"].value == "No."
+    # kind round-trips through the hidden trace column
+    (d / "k.json").write_text(json.dumps({"sheet": "K", "cases": [{"id": "TC-k-0001", "small": "x", "kind": "boundary", "trace": "S-01-01"}]}))
+    run("write", str(d / "k.json"), str(d / "K.xlsx"))
+    got = json.loads(run("read", str(d / "K.xlsx"), "--sheet", "K"))["cases"][0]
+    assert got["kind"] == "boundary" and got["trace"] == "S-01-01", got
+
+    # coverage: every spec item needs each kind, or an n/a reason
+    cov = {"cases": [{"id": "a", "kind": "happy", "trace": "S-01-01"}, {"id": "b", "kind": "boundary", "trace": "S-01-01; Q-001"},
+                     {"id": "c", "kind": "negative", "trace": "S-01-01"}, {"id": "d", "kind": "happy", "trace": "S-01-02"},
+                     {"id": "e", "trace": "S-01-02"}, {"id": "f", "kind": "edge", "trace": "S-01-01", "obsolete": True}]}
+    (d / "cov.json").write_text(json.dumps(cov))
+    out_ = io.StringIO()
+    with contextlib.redirect_stdout(out_):
+        rc = tc_xlsx.coverage(d / "cov.json")
+    text = out_.getvalue()
+    assert rc == 1 and "S-01-01 edge" in text and "unlabelled" in text and "cases without a valid kind (1): e" in text, text
+    (d / "coverage.md").write_text("- S-01-01 edge: n/a — no optional inputs\n- S-01-02 all: n/a — informational item\n")
+    cov["cases"] = [c for c in cov["cases"] if c["id"] != "e"]
+    (d / "cov.json").write_text(json.dumps(cov))
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert tc_xlsx.coverage(d / "cov.json", d / "coverage.md") == 0
     print("ok")
 
 

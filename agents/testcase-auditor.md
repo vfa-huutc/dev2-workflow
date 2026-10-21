@@ -16,6 +16,11 @@ Report, each with the case id or spec ref, the quoted spec cell(s) as evidence, 
 4. **Not traceable**: case whose behaviour is not in the spec and not marked as an assumption (`assumption: true` + Q id).
 5. **Duplicates**.
 6. **Checklist gaps**: common-case checklist items applicable to a process but missing.
-7. **Proposed checklist additions**: gap patterns likely to recur in other features.
+7. **Coverage rules** (kinds happy / boundary / edge / negative): for every limit in the spec (number, amount, length,
+   count, date, time, id, format) check the boundary trio just below / at / just above exists, using the smallest unit
+   the stored type allows; every condition has a negative case varying one factor; every error code has a case; edge
+   situations (empty/NULL, 0/1/many, duplicates/re-run, holidays, rounding, other dates/statuses) are covered. Flag
+   cases whose `kind` is wrong and any `n/a` justification in coverage.md you disagree with.
+8. **Proposed checklist additions**: gap patterns likely to recur in other features.
 
 Be specific; no generic advice. If something is fine, don't mention it. End with counts per category.

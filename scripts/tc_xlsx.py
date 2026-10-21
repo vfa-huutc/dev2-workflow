@@ -10,9 +10,10 @@ templates/Testcase_template.xlsx); a project with another template passes --layo
   uv run tc_xlsx.py read    <xlsx> --sheet S [--layout L]               -> cases JSON on stdout
   uv run tc_xlsx.py relabel <template.xlsx> <out.xlsx> --lang en[,ja,vi] [--layout L]   (header language variant)
   uv run tc_xlsx.py layout                                               -> print the default layout JSON
+  uv run tc_xlsx.py coverage <cases.json> [--na coverage.md]             -> spec item × kind matrix; exit 1 on gaps
 
 cases.json: {"sheet": "Testcase_Buy", "cases": [{"id": "TC-buy-0001", "large", "medium", "small", "pre", "data",
-  "steps", "expected": ["...", "..."], "trace": "S-...; Q-003", "obsolete": false}]}
+  "steps", "expected": ["...", "..."], "trace": "S-...; Q-003", "kind": "happy|edge|boundary|negative", "obsolete": false}]}
 results.json: {"cases": [{"id": "TC-buy-0001", "status": "OK|NG|Flaky|Pending|Not test", "note": "..."}]}
 
 Rows are matched by the stable TC id in the layout's id column: re-writing updates/appends, never renumbers.
@@ -52,6 +53,8 @@ LABELS = {  # header labels for relabel; a multi-language header joins them with
     "note": {"ja": "備考", "en": "Note", "vi": "Ghi chú"},
 }
 AUTO = "Auto"
+KINDS = ("happy", "edge", "boundary", "negative")
+SPEC_ID = re.compile(r"\bS-\d+-\d+\b")
 
 
 def load_layout(path):
@@ -118,7 +121,8 @@ def write(cases_path, out, template, L, project):
                 v = "\n".join(x if x.startswith("- ") else f"- {x}" for x in v)
             ws[f"{col}{r}"] = v
         if L.get("trace_col"):
-            ws[f"{L['trace_col']}{r}"] = ("OBSOLETE; " if c.get("obsolete") else "") + c.get("trace", "")
+            kind = f"[{c['kind']}] " if c.get("kind") else ""
+            ws[f"{L['trace_col']}{r}"] = ("OBSOLETE; " if c.get("obsolete") else "") + kind + c.get("trace", "")
     fix_summary(ws, L, max(nxt - 1, first))
     wb.save(out)
     print(f"{sheet}: {len(spec['cases'])} cases -> {Path(out).resolve()}")
@@ -164,8 +168,41 @@ def read(path, sheet, L):
         c["id"] = tc
         c["trace"] = (ws[f"{L['trace_col']}{r}"].value or "") if L.get("trace_col") else ""
         c["obsolete"] = c["trace"].startswith("OBSOLETE")
+        m = re.match(r"(?:OBSOLETE; )?\[(\w+)\] ?(.*)", c["trace"])
+        if m:
+            c["kind"], c["trace"] = m[1], ("OBSOLETE; " if c["obsolete"] else "") + m[2]
         out.append(c)
     json.dump({"sheet": sheet, "cases": out}, sys.stdout, ensure_ascii=False, indent=1)
+
+
+def coverage(cases_path, na_path=None):
+    """Every spec item needs >=1 case of each kind, or an "n/a — reason" line in coverage.md:
+    `- S-04-15 negative: n/a — online feature, not this batch`  (kind `all` covers every kind)."""
+    cases = [c for c in json.loads(Path(cases_path).read_text())["cases"] if not c.get("obsolete")]
+    na = {}
+    if na_path and Path(na_path).exists():
+        for m in re.finditer(r"^\s*-\s*(S-\d+-\d+)\s+(\w+)\s*:\s*n/a\s*[—-]+\s*(.+)$", Path(na_path).read_text(), re.M):
+            na[(m[1], m[2])] = m[3].strip()
+    no_kind = [c["id"] for c in cases if c.get("kind") not in KINDS]
+    items = sorted({s for c in cases for s in SPEC_ID.findall(c.get("trace", ""))} | {i for i, _ in na})
+    grid = {i: {k: 0 for k in KINDS} for i in items}
+    for c in cases:
+        for s in set(SPEC_ID.findall(c.get("trace", ""))):
+            if c.get("kind") in KINDS:
+                grid[s][c["kind"]] += 1
+    gaps = [(i, k) for i in items for k in KINDS if not grid[i][k] and (i, k) not in na and (i, "all") not in na]
+    print(f"{'spec item':<10} " + " ".join(f"{k:>8}" for k in KINDS))
+    for i in items:
+        cells = [("n/a" if (i, k) in na or (i, "all") in na else "-") if not grid[i][k] else str(grid[i][k]) for k in KINDS]
+        print(f"{i:<10} " + " ".join(f"{x:>8}" for x in cells))
+    if no_kind:
+        print(f"\ncases without a valid kind ({len(no_kind)}): {', '.join(no_kind)}")
+    if gaps:
+        print(f"\ngaps (add cases, or justify in coverage.md as '- <item> <kind>: n/a — reason'):")
+        for i, k in gaps:
+            print(f"  {i} {k}")
+    print(f"\ncoverage: {len(items)} spec items, {len(cases)} cases, {len(gaps)} gaps, {len(no_kind)} unlabelled")
+    return 1 if gaps or no_kind else 0
 
 
 def relabel(template, out, langs, L):
@@ -195,11 +232,14 @@ def main(argv=None):
     rd = sub.add_parser("read"); rd.add_argument("path"); rd.add_argument("--sheet", required=True)
     rl = sub.add_parser("relabel"); rl.add_argument("template"); rl.add_argument("out"); rl.add_argument("--lang", required=True)
     sub.add_parser("layout")
+    cv = sub.add_parser("coverage"); cv.add_argument("cases"); cv.add_argument("--na")
     for sp in (w, r, rd, rl):
         sp.add_argument("--layout")
     a = p.parse_args(argv)
     if a.cmd == "layout":
         return print(json.dumps(DEFAULT_LAYOUT, indent=1))
+    if a.cmd == "coverage":
+        sys.exit(coverage(a.cases, a.na))
     L = load_layout(a.layout)
     if a.cmd == "write":
         write(a.cases, a.out, a.template, L, a.project)

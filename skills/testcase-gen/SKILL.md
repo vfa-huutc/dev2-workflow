@@ -12,18 +12,33 @@ dump it and read its example sheets so the wording matches:
 Inputs: `qa/profile.md`, `analysis.md`, `qa.json` (answers + open questions), `qa/common-cases.md`, `trace.json`, existing `cases.json`
 (if any), any `spec-diff-*.md` not yet applied.
 
-1. For each spec item, write cases covering: happy path, every branch/condition, every error code, boundaries
-   (lengths, amounts, dates, counts), retries/timeouts, DB effects; plus every applicable common-case checklist item
-   expanded per process/screen.
-2. Each case: `type` (UI/API/Batch/Native, from the spec item), `large` (Process / screen flow), `medium` (Step / check group), `small` (the condition, with error code),
+1. **Coverage rules (mandatory — `tc_xlsx.py coverage` enforces them).** For every spec item write:
+   - **happy** — the normal successful flow(s); one per distinct successful outcome.
+   - **boundary** — boundary-value analysis for **every** limit the item has: numbers, amounts, lengths, counts, dates,
+     times, ids, formats. For each limit test the trio **just below / exactly at / just above** (min−1, min, min+1 and
+     max−1, max, max+1; cutoff−1 unit, cutoff, cutoff+1 unit, using the smallest unit the data type stores — e.g. ms for
+     datetime2, 3.33 ms for SQL `datetime`, 1 for integers, 1 char for strings). Include 0 / 1 / many for counts and
+     the leading-zero / month-end / year-end / leap-day forms of dates when the item formats or computes dates.
+   - **edge** — unusual but valid situations: empty / NULL / missing optional data, no target rows, duplicates and
+     re-runs (idempotency), several records per entity, consecutive holidays / non-working days, full-width or max-length
+     text, decimal amounts and rounding, records from other dates or statuses that must be ignored.
+   - **negative** — every condition evaluated false (one case per condition, varying one factor at a time — equivalence
+     partitions), every error code / message, invalid input, missing auth / permission, external call failure.
+   Expand every applicable common-case checklist item (`qa/common-cases.md`) per process/screen as well.
+   Set `kind` on every case (`happy | edge | boundary | negative`). A kind that truly cannot apply to an item goes in
+   `qa/<feature>/coverage.md` as `- <S-id> <kind>: n/a — <reason>` (or `<S-id> all: n/a — …` for informational items).
+2. Each case: `kind`, `type` (UI/API/Batch/Native, from the spec item), `large` (Process / screen flow), `medium` (Step / check group), `small` (the condition, with error code),
    `pre`, `data` (concrete values), `steps`, `expected` = list of **atomic** expectations (each one checkable on the
    screen, response, DB or log; copy on-screen text and messages verbatim from the spec), `trace` (`S-…; Q-…`), `assumption`.
 3. **Stable ids**: keep existing ids for the same case; new cases take the next `TC-<feature>-nnnn`; removed → `obsolete: true`.
-4. Write `qa/<feature>/cases.json`, then
+4. Write `qa/<feature>/cases.json`, then check coverage — fix every gap (add cases or justify n/a) until it exits 0:
+   `uv run PLUGIN/scripts/tc_xlsx.py coverage qa/<feature>/cases.json --na qa/<feature>/coverage.md`
+   Then
    `uv run PLUGIN/scripts/tc_xlsx.py write qa/<feature>/cases.json qa/<feature>/Testcase_<feature>.xlsx --project "<config.project>"`
    (add `--template <config.testcase_template>` and `--layout <config.testcase_layout>` when set)
 5. Update `trace.json` (`tc` per item, `assumption_only` when every case of the item is an assumption).
 6. Optional: summarise user-level scenarios in the `User cases` sheet only if the dev asks.
 
-Report: cases per spec item, assumption cases (with Q ids), checklist items not applicable (and why), then the **Outputs**
-block (conventions): Testcase Excel, `cases.json`, `trace.json` (absolute paths). Next: `/dev2-workflow:testcase-audit`.
+Report: the coverage matrix (spec item × kind), assumption cases (with Q ids), n/a entries with reasons, checklist items
+not applicable (and why), then the **Outputs** block (conventions): Testcase Excel, `cases.json`, `coverage.md`,
+`trace.json` (absolute paths). Next: `/dev2-workflow:testcase-audit`.

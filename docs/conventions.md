@@ -51,6 +51,8 @@ qa/<feature>/
   `{"sheet": "Testcase_<Feature>", "cases": [{"id", "large", "medium", "small", "pre", "data", "steps", "expected": [atomic lines], "trace": "S-06-03; Q-002", "assumption": false, "obsolete": false}]}`
   `type`: `UI | API | Batch | Native` (from analysis). `expected` is a list of **atomic** expectations (one checkable fact each). The Excel cell joins them as `- line`.
   `assumption: true` when the case relies on an unanswered question; its trace lists the Q id.
+  `kind`: `happy | edge | boundary | negative` (testcase-gen coverage rules; stored in the Excel trace column as `[kind] …`).
+- `coverage.md`: `- <S-id> <kind>: n/a — <reason>` lines for kinds that cannot apply; checked by `tc_xlsx.py coverage`.
 - `qa.json` → `qa_xlsx.py write` → `QA_<feature>.xlsx` (shape in `qa_xlsx.py` docstring; `question` is `{lang: text}`).
 - `trace.json`: `{"items": [{"id": "S-06-03", "title": "...", "sheet": "...", "ref": "B12:H30", "qa": ["Q-002"], "tc": ["TC-…"], "assumption_only": false}]}`
 - `results.json`: produced by `run_results.py collect`; statuses `OK | NG | Flaky | Pending | Not test`.
