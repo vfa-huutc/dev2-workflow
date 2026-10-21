@@ -89,10 +89,13 @@ def write(src, out, langs=("ja", "en")):
     print(f"{len(qs)} questions -> {Path(out).resolve()}")
 
 
-def read(path):
+def rows(path):
     ws = openpyxl.load_workbook(path, data_only=True)[SHEET]
-    out = [{k: ws.cell(r, i).value or "" for k, i in COL.items()} for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value]
-    json.dump({"questions": out}, sys.stdout, ensure_ascii=False, indent=1)
+    return [{k: ws.cell(r, i).value or "" for k, i in COL.items()} for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value]
+
+
+def read(path):
+    json.dump({"questions": rows(path)}, sys.stdout, ensure_ascii=False, indent=1)
 
 
 if __name__ == "__main__":

@@ -61,6 +61,8 @@ Each step also runs on its own; it names the step to run first when its input is
 - **the team already has test cases**: `testcase-gen` → "Existing test cases" (`tc_xlsx.py import`, original file untouched), then `test-run`;
 - **only a Q&A list from a spec**: `spec-analyze` → `qa-questions`;
 - **the client sent a new spec version**: `spec-diff` → `testcase-gen` → `test-run`;
+- **client answers came back** (at any step): `qa-flow <feature>` notices them → `qa-questions` (Mode B) → `testcase-gen` → audit;
+- **fix test scripts from a run's fix plan**: `test-run` "Re-run pass" (same run folder, then re-publish);
 - **re-publish an existing run**: `report-deploy`;
 - **implement a spec change in the app**: `spec-to-code` (reuses the feature's spec-diff, then runs the affected cases).
 
@@ -95,7 +97,7 @@ VFA account id: `68ade6e915535e84a24015c51b90317b`. Never reuse existing Workers
 skills/<step>/        one SKILL.md per command (generic — no project knowledge)
 profiles/<name>/      reusable client patterns: profile.md, helpers/, env.example, common-cases.md, config
 agents/               testcase-auditor, expectation-verifier, code-spec-reviewer, golden-matcher (independent reviewers)
-scripts/              spec_xlsx.py · spec_diff.py · qa_xlsx.py · tc_xlsx.py · run_results.py · golden_compare.py · restore_{mssql,mysql,postgres}.sh · deploy.sh
+scripts/              spec_xlsx.py · spec_diff.py · qa_xlsx.py · tc_xlsx.py · run_results.py · status.py · golden_compare.py · restore_{mssql,mysql,postgres}.sh · deploy.sh
 templates/            Testcase_template.xlsx (VFA layout) · playwright/ (generic core) · db/{mssql,mysql,postgres}/ · project/
 tests/                one runnable check per script
 ```

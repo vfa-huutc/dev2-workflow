@@ -28,8 +28,7 @@ hides rows too, so ask whether they are live cases; if not, strike them in a cop
 2. `uv run PLUGIN/scripts/golden_compare.py prepare WS/golden/<case> WS/qa/_golden-<case> [--reference <config.testcase_reference>]`
 3. **Generate**: run `/dev2-workflow:testcase-gen _golden-<case>`, with `qa/_golden-<case>/reference.xlsx` as the reference
    when prepare wrote one. This is a measurement: whatever it would ask the dev, it takes the documented default and
-   notes it. Skip its `cases_ts.py` call: that writes into the project repo, and a golden run writes only in WS. The step
-   ends when the coverage gate passes and `cases.json` is written.
+   notes it. The step ends when the coverage gate passes and `cases.json` is written.
 4. **Audit**: run `/dev2-workflow:testcase-audit _golden-<case>` as a full audit, up to the auditor's `audit.md`, and apply
    no fixes: the score measures generation and audit separately.
 5. **Match** (separate agent — mandatory, conventions): dispatch the **golden-matcher** agent with paths only:

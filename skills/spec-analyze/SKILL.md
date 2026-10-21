@@ -10,6 +10,10 @@ Read `PLUGIN/docs/conventions.md` first (PLUGIN = two directories above this ski
 Input: spec path, feature slug (ask if missing), optional sheet names. Resolve WS (conventions); all paths below are
 inside WS. No workspace → tell the dev to run `/dev2-workflow:setup` first and stop.
 
+**Resume after screenshots** (status `spec-analyze` / `screenshots`, `analysis.md` present): keep the dump and the sheet
+pick at the top of `analysis.md` — do not re-ask it. Read the screenshots now in `spec/images/`, analyse only the areas
+they cover (step 5: their items, `image: provided`), add new items to `trace.json`, then step 7.
+
 1. **Set up** `qa/<feature>/spec/`, copy the spec there. Read `qa/profile.md` (project conventions).
 2. **Dump / read the spec** by source:
    - Excel: `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<file> qa/<feature>/spec/dump` (+ `--hints` when
@@ -27,6 +31,7 @@ inside WS. No workspace → tell the dev to run `/dev2-workflow:setup` first and
    Copy every source file into `qa/<feature>/spec/`; record source + version/date in `analysis.md`.
 3. **Pick sheets/pages** for this feature (Excel: from `dump/index.json`): prefer visible sheets with the highest `_vX.Y`;
    skip `WIP*`, `SheetN`, `*_BỎ`, hidden older versions. Show the list (sheet, version, why) and get the dev's OK.
+   Record the pick at the top of `analysis.md` (`Sheets: <sheetNo> <name> …`): the auditor, golden-check and a resume read it.
 4. **Visuals = checkpoint 0.** For every picked sheet with `visuals`, list each (sheet, `from`–`to` range, kind, any text
    inside the shape). Shape text is spec content too (often notes or open questions) — include it.
    Pictures with a `file` were extracted automatically: read them (they often hold file layouts or tables). Ask the dev
@@ -44,7 +49,9 @@ inside WS. No workspace → tell the dev to run `/dev2-workflow:setup` first and
    external calls & retries. End with `## Visuals` (each: `image: provided|missing`) and `## Unclear` (raw notes for qa-questions).
    Quote on-screen text and messages verbatim in the spec's language.
 6. **Write `trace.json`** with every item (`qa`/`tc` empty for now).
-7. Update `qa/<feature>/status.json` → `{"step": "spec-analyze", "waiting_on": "" | "screenshots"}`.
+7. Status: `uv run PLUGIN/scripts/status.py set qa/<feature> spec-analyze screenshots` while screenshots are missing, else
+   `… spec-analyze ""`. Missing ones → ask the dev: add them and resume, or continue now — the areas stay
+   `image: missing` and qa-questions asks about them (`… spec-analyze "" notes="continued without screenshots: <ranges>"`).
 
 Report: items found by type, visuals provided/missing, next step `/dev2-workflow:qa-questions`.
 End with the **Outputs** block (conventions): `analysis.md`, `trace.json`, `spec/dump/`, `status.json`.

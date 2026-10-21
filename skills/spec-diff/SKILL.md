@@ -35,6 +35,8 @@ Needs the earlier `analysis.md` + `trace.json` of the feature; none → this is 
    version. Keep every id. Do **not** edit `cases.json`; `/dev2-workflow:testcase-gen` applies the actions (it reads
    `spec-diff-*.md` not yet applied and marks the file `applied` at the end).
 6. New questions → append to `qa.json` and run the `/dev2-workflow:qa-questions` write step.
-7. `status.json` → `{"step": "spec-diff", "version": "<ver>", "waiting_on": "testcase-gen"}` (`"screenshots"` while
-   step 2's screenshots are missing — list them and stop); print the **Outputs** block
+7. `uv run PLUGIN/scripts/status.py set qa/<feature> spec-diff testcase-gen version=<ver>` — or `… spec-diff screenshots
+   version=<ver>` while step 2's screenshots are missing: list them and ask the dev to add them (then finish the
+   changes they cover) or continue without them (those changes become new questions; `… spec-diff testcase-gen`
+   with `notes=`). Print the **Outputs** block
    (conventions): `spec-diff-<ver>.md`, `spec/diff-<ver>.json`, `spec/dump-<ver>/`, updated `analysis.md`, `trace.json`.

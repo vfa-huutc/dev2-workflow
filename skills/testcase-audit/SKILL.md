@@ -25,8 +25,12 @@ the dev names, and say so in `audit.md`.
    Duplicates · Checklist gaps · Coverage rules (boundary trio, negatives, edges, n/a disagreements) · Proposed checklist additions. Each finding: case id or spec ref, evidence (quoted cell), fix.
 3. **Checkpoint 2**: show the dev the summary in two lists — **defects** (wrong expected, wrong ref, missing case for an
    item in scope, coverage-rule gaps) first, then **scope proposals** (cases for behaviour outside `scope.md` or only
-   in code) — and the auditor's "needs code knowledge" items as questions for `qa.json`, not fixes. Apply only the fixes they accept (edit `cases.json`, re-run
-   `tc_xlsx.py write`). Add accepted checklist items to `qa/common-cases.md`.
-4. Print the **Outputs** block (conventions): `audit.md`, updated Testcase Excel / `cases.json` if fixes were applied.
-5. `status.json` → `{"step": "testcase-audit", "waiting_on": "dev approval", "since": "<ISO date>"}` until approved, then
-   `"waiting_on": "approved"` with the approval time in `since`.
+   in code) — and the auditor's "needs code knowledge" items as questions for `qa.json`, not fixes. Apply only the fixes
+   they accept in `cases.json` (testcase-gen rules: new cases take the next free id, with `kind` and `trace`; removed →
+   `obsolete`), then run testcase-gen steps 4–5 — coverage gate, Excel write, `trace.json` `tc` — so a case added here
+   shows in the report's coverage and in the affected cases of a code change. Add accepted checklist items to
+   `qa/common-cases.md`.
+4. Print the **Outputs** block (conventions): `audit.md`, updated Testcase Excel / `cases.json` / `trace.json` if fixes
+   were applied.
+5. `uv run PLUGIN/scripts/status.py set qa/<feature> testcase-audit "dev approval"` until approved, then
+   `… testcase-audit approved` (`since` records the approval time).

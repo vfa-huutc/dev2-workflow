@@ -21,11 +21,12 @@ qa/common-cases.md               # project common-case checklist
 qa/docker-compose.db.yml         # local DB for the project's engine
 qa/restore-db.sh                 # only for non-MSSQL DBs: <container> <dump> <db_name> -> fresh restore, prints BACKUP_FINISH_DATE=
 qa/e2e.env                       # env for the repo's tests/e2e-playwright/ tests (found via ~/.dev2-workflow/projects.json)
+qa/last-dump.json                # test-run: {"path", "backup_date"} of the last restored dump, offered for reuse
 
 # in the project repo (committed): <tests.repo>/<tests.dir>/ = tests/e2e-playwright/
 #   package.json · playwright.config.ts · e2e.config.json (browser) · helpers/ · specs/<feature>/*.pw.ts
 qa/<feature>/
-  status.json                    # {"step": "...", "waiting_on": "...", "since": "ISO date", "notes": "..."}
+  status.json                    # flow state — written only by status.py (see "Flow state" below)
   spec/                          # input spec copy; spec/images/ = screenshots from the dev
   spec/dump/                     # spec_xlsx.py output: index.json, sheets/*.txt (row lines + shapes/pictures), images/
   analysis.md
@@ -34,7 +35,7 @@ qa/<feature>/
   Testcase_<feature>.xlsx  cases.json
   audit.md
   spec-diff-<ver>.md
-  run-<yyyymmdd-hhmm>/           # pw-report*.json, results.json, meta.json, verdicts*.json, fix-plan.md, notes.md, report/
+  run-<yyyymmdd-hhmm>/           # pw-report*.json, results.json, meta.json, verdicts*.json, fix-plan.md, notes.md, state.json, report/
   code-review-<date>.md          # spec-to-code: the code-spec-reviewer's findings
 golden/<case>/                   # golden-check: inputs/ (frozen feature inputs), golden.json, case.json, history.jsonl
 qa/_golden-<case>/               # golden-check scratch feature, recreated every run
@@ -68,6 +69,19 @@ qa/_golden-<case>/               # golden-check scratch feature, recreated every
 - Applied stamp: once testcase-gen applies a `spec-diff-<ver>.md` or `qa-answers-<date>.md`, the file starts with
   `Status: applied <date> — cases: TC-…, TC-…` (every case added, changed or made obsolete). That list scopes a partial
   audit and a subset test run.
+
+## Flow state
+
+- `status.json` is written only by `uv run PLUGIN/scripts/status.py set qa/<feature> <step> [<waiting_on>] [key=value …]`:
+  it merges (other keys such as `imported`, `answers`, `run` survive), stamps `since`, keeps a `history`, and refuses a
+  step / waiting_on pair the flow does not have (the list is `STATES` in the script). Never write the file by hand.
+- Review and deploy belong to a **run**, not the feature: `status.py run <run> reviewed | deployed <url>` records them
+  in `<run>/state.json`, bound to that run's `results.json` content — a re-run pass needs a new review and deploy.
+- `status.py next qa/<feature>` is what qa-flow routes by: it reads the status and the files (answers not processed,
+  diffs / answers not applied, cases changed since the audit, the newest full run's state and fix plan).
+- **Round** = a result block of the test case Excel (1ST TEST, 2ND TEST …, `meta.json` `round`); a new round is a new
+  full run after the devs fixed the app. **Pass** = one Playwright pass inside a run (`PW_PASS=-pass<n>`, test-run
+  "Re-run pass") that re-runs some cases after test-script fixes; the run's report merges its passes.
 
 ## Language and style
 

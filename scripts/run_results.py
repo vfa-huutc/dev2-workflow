@@ -8,14 +8,16 @@
   uv run run_results.py verdicts <run_dir> <verdicts.json> [<verdicts-2.json> …]   # expectation-verifier output(s)
 
 collect reads <run_dir>/pw-report*.json (a re-run pass with PW_PASS adds pw-report-<pass>.json; the newest
-result per TC wins), copies evidence to <run_dir>/report/evidence/<TC id>/,
-writes <run_dir>/results.json. Status rules:
+result per TC wins, and each case records the report it came from in "pass"), copies evidence to
+<run_dir>/report/evidence/<TC id>/, writes <run_dir>/results.json. Status rules:
   passed -> OK, failed -> NG, flaky (NG then OK) -> Flaky, skipped -> Not test (reason from notTest()),
   test title != "<TC id> <small item>" -> Not test (guards against a test carrying the wrong TC id),
   no test for a case -> Not test, OK but an Expected line has no "EXP: <line>" step -> Not test.
 --only limits the run to those cases (a subset run, e.g. the cases a code change affects): the others are left out of
 results.json instead of becoming Not test, and the report's coverage covers only the spec items they trace to.
-The expectation-verifier agent may then set a case to Pending (status + reason) in results.json.
+The expectation-verifier agent may then set a case to Pending (status + reason) in results.json. verdicts applies
+every file given (a later file wins) and counts a verdict only when its file is newer than the report the case's
+result came from: after a re-run pass, the re-run cases need the pass's own verifier.
 meta.json (optional): {"feature", "round", "dump_date", "commits": {"FE": "...", "BE": "..."}} copied into results.json.
 """
 import argparse, base64, html, json, re, shutil, subprocess, sys
@@ -87,11 +89,11 @@ def shrink(path):
 
 def collect(run_dir, cases_path, meta_path=None, only=None):
     run = Path(run_dir)
-    latest = {}  # TC id -> (title, test) from the newest report that ran it
+    latest = {}  # TC id -> (title, test, report name) from the newest report that ran it
     for f in sorted(run.glob("pw-report*.json"), key=lambda f: f.stat().st_mtime):
         for title, t in tests(json.loads(f.read_text())):
             if m := TC_ID.match(title):
-                latest[m[1]] = (title, t)
+                latest[m[1]] = (title, t, f.name)
     all_cases = json.loads(Path(cases_path).read_text())["cases"]
     cases = {c["id"]: c for c in all_cases if not c.get("obsolete")}
     if only:
@@ -109,7 +111,7 @@ def collect(run_dir, cases_path, meta_path=None, only=None):
     shutil.rmtree(ev_root, ignore_errors=True)  # re-collect = fresh copy; stale or duplicated files never survive
     ev_root.mkdir(parents=True, exist_ok=True)
     out = {}
-    for tc, (title, t) in latest.items():
+    for tc, (title, t, pw) in latest.items():
         results = t.get("results", [])
         final = results[-1] if results else {}
         status = STATUS.get(t["status"], "NG")
@@ -141,7 +143,7 @@ def collect(run_dir, cases_path, meta_path=None, only=None):
         err = strip_ansi((final.get("error") or {}).get("message", ""))
         failed = [e["text"] for e in exps if e["status"] == "fail"]
         detail = " / ".join(l.strip() for l in err.splitlines() if re.match(r"\s*(Expected|Received)\b", l))[:300]
-        out[tc] = {"id": tc, "title": title, "status": status, "reason": reason, "actual": err[:2000],
+        out[tc] = {"id": tc, "title": title, "status": status, "reason": reason, "actual": err[:2000], "pass": pw,
                    "assumption": bool(cases.get(tc, {}).get("assumption")),
                    "expectations": exps, "evidence": evidence,
                    "note": reason or (f"NG: {failed[0]} — {detail}" if failed and detail else f"NG: {failed[0]}" if failed
@@ -163,23 +165,25 @@ def collect(run_dir, cases_path, meta_path=None, only=None):
 
 def verdicts(run_dir, verdicts_paths):
     """Apply {"cases":[{"id","verdict","reason"}]} from the expectation-verifier agent(s): unconfirmed OK/Flaky -> Pending.
-    Several files = one per verifier when the cases were split between agents.
+    Several files = one per verifier when the cases were split between agents, or one per re-run pass.
     Deterministic on purpose — the session that ran the tests never edits verdicts by hand."""
     run = Path(run_dir)
     res = json.loads((run / "results.json").read_text())
     paths = [verdicts_paths] if isinstance(verdicts_paths, (str, Path)) else list(verdicts_paths)
+    paths.sort(key=lambda p: Path(p).stat().st_mtime)  # a later verifier (a re-run pass) wins
     by_id = {}
     for path in paths:
         text = Path(path).read_text()
         data = json.loads(text[text.index("{"): text.rindex("}") + 1])  # tolerate prose around the JSON
-        by_id.update({v["id"]: v for v in data["cases"]})
+        by_id.update({v["id"]: (v, Path(path).stat().st_mtime) for v in data["cases"]})
     checked = changed = 0
     missing = []
     for c in res["cases"]:
         if c["status"] not in ("OK", "Flaky"):
             continue
-        v = by_id.get(c["id"])
-        if v is None:
+        v, at = by_id.get(c["id"], (None, 0))
+        src = run / c["pass"] if c.get("pass") else None
+        if v is None or (src and src.exists() and at < src.stat().st_mtime):  # judged older evidence than this result
             missing.append(c["id"]); continue
         checked += 1
         c["verified"] = v["verdict"]
@@ -312,7 +316,7 @@ def report(run_dir, trace_path=None):
                f"<details><summary>Covered only by assumption-based cases ({len(assumed)})</summary><ul>{li(assumed)}</ul></details>"
                f"<details><summary>All cases Not test ({len(all_nt)})</summary><ul>{li(all_nt)}</ul></details>")
     fp = run / "fix-plan.md"
-    plan = f"<h2>Fix plan (next round)</h2><pre>{esc(fp.read_text(encoding='utf-8'))}</pre>" if fp.exists() else ""
+    plan = f"<h2>Fix plan</h2><pre>{esc(fp.read_text(encoding='utf-8'))}</pre>" if fp.exists() else ""
     commits = ", ".join(f"{k} {v}" for k, v in (res.get("commits") or {}).items())
     meta = " · ".join(x for x in (f"Round {res['round']}" if res.get("round") else "", f"DB dump {res['dump_date']}" if res.get("dump_date") else "",
                                   commits, res.get("run", run.name)) if x)
