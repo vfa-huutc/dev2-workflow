@@ -12,7 +12,11 @@ def main():
     d = Path(tempfile.mkdtemp())
     wb = openpyxl.Workbook()
     ws = wb.active; ws.title = "Batch A_v1.5"
-    ws["A1"] = "WB4FILE_TRANS_REQUEST"; ws["B3"] = 5
+    ws["A1"] = "WB4FILE_TRANS_REQUEST"; ws["B3"] = 5.0
+    from openpyxl.styles import Font
+    from openpyxl.comments import Comment
+    ws["C4"] = "removed rule"; ws["C4"].font = Font(strike=True)
+    ws["C5"] = "kept"; ws["C5"].comment = Comment("ask client", "QA")
     chart = BarChart(); chart.add_data(Reference(ws, min_col=2, min_row=3, max_row=3)); ws.add_chart(chart, "D5")
     old = wb.create_sheet("Batch A_v1.4"); old.sheet_state = "hidden"; old["A1"] = "x"
     wb.save(d / "spec.xlsx")
@@ -21,10 +25,10 @@ def main():
         spec_xlsx.main(d / "spec.xlsx", d / "out")
     idx = json.loads((d / "out" / "index.json").read_text())["sheets"]
     a, b = idx
-    assert a["name"] == "Batch A_v1.5" and a["cells"] == 2 and a["state"] == "visible"
+    assert a["name"] == "Batch A_v1.5" and a["cells"] == 4 and a["state"] == "visible" and a["struck"] == 1
     assert [v["kind"] for v in a["visuals"]] == ["chart"] and a["visuals"][0]["from"] == "D5", a["visuals"]
     assert b["state"] == "hidden" and b["visuals"] == []
-    assert (d / "out" / a["file"]).read_text() == "A1\tWB4FILE_TRANS_REQUEST\nB3\t5"
+    assert (d / "out" / a["file"]).read_text() == "A1\tWB4FILE_TRANS_REQUEST\nB3\t5\nC4\t~~removed rule~~\nC5\tkept [comment: ask client]"
     print("ok")
 
 

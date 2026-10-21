@@ -62,7 +62,7 @@ VFA account id: `68ade6e915535e84a24015c51b90317b`. Never reuse existing Workers
 skills/<step>/        one SKILL.md per command (generic — no project knowledge)
 profiles/<name>/      reusable client patterns: profile.md, helpers/, env.example, common-cases.md, config
 agents/               testcase-auditor, expectation-verifier (independent reviewers)
-scripts/              spec_xlsx.py · qa_xlsx.py · tc_xlsx.py · run_results.py · restore_{mssql,mysql,postgres}.sh · deploy.sh
+scripts/              spec_xlsx.py · spec_diff.py · qa_xlsx.py · tc_xlsx.py · run_results.py · restore_{mssql,mysql,postgres}.sh · deploy.sh
 templates/            Testcase_template.xlsx (VFA layout) · playwright/ (generic core) · db/{mssql,mysql,postgres}/ · project/
 tests/                one runnable check per script
 ```
@@ -75,3 +75,8 @@ for t in tests/test_*.py; do uv run -q --with openpyxl python -W ignore "$t"; do
 
 Plugin regression eval (after changing any skill prompt): pick a project with a trusted manual test case file, re-run `testcase-gen` + `testcase-audit` on its spec and compare matched / missing / extra cases with that
 file (golden set).
+
+## Credits
+
+`scripts/spec_diff.py` — workbook diff engine (row alignment by content, strikethrough / comment / shape / picture
+awareness, sheet rename detection) by Long, from spec-to-pr; dev2-workflow added `--sheets`, `--json`, `--trace`.

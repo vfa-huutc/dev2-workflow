@@ -28,6 +28,8 @@ Read `PLUGIN/docs/conventions.md` first.
 ## Mode B — answers arrived
 
 1. `uv run PLUGIN/scripts/qa_xlsx.py read qa/<feature>/QA_<feature>.xlsx` — work on rows with status `Answered`.
+   If the client answered in their own workbook instead, read it with `uv run PLUGIN/scripts/spec_diff.py --dump <file>`
+   (cells, comments, shapes, struck text) and copy each answer into `qa.json` against its Q id.
 2. Classify each answer against its `assumption`: **confirms** / **contradicts** / **partial** (quote the answer).
 3. For each answered question:
    - update `analysis.md` (cite `Q-nnn` and the answer verbatim); the item is no longer in `## Unclear`;

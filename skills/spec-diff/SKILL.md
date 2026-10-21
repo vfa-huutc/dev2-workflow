@@ -12,9 +12,14 @@ Input: feature slug, new spec file, and which sheet replaces which (e.g. `…_v1
 1. Copy the new file into `qa/<feature>/spec/` and dump it:
    `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
    (non-Excel specs: read old and new side by side page by page instead of steps 2–3's script).
-2. **Content diff** of the old and new sheet dumps (robust to inserted/deleted rows — never diff by cell coordinate):
-   `uv run PLUGIN/scripts/spec_diff.py qa/<feature>/spec/dump/sheets/<old>.txt qa/<feature>/spec/dump-<ver>/sheets/<new>.txt --json qa/<feature>/spec/diff-<ver>.json --trace qa/<feature>/trace.json`
-   Each change is annotated with the spec item(s) whose `ref` ranges contain it (old coordinates); `(new item?)` = outside every item.
+2. **Content diff** with `spec_diff.py` (engine by Long: rows aligned by content, strikethrough-, comment-, shape- and
+   picture-aware; never diff by cell coordinate):
+   - versions side by side in one workbook: `uv run PLUGIN/scripts/spec_diff.py <book.xlsx> --sheets "<old sheet>" "<new sheet>" --json qa/<feature>/spec/diff-<ver>.json --trace qa/<feature>/trace.json`
+   - old and new workbooks: `uv run PLUGIN/scripts/spec_diff.py <old.xlsx> <new.xlsx> [--sheets "<old>" "<new>"] --json … --trace …`
+     (without `--sheets` it diffs every sheet and reports added / removed / **renamed** sheets by content)
+   - add `--pictures` to extract changed pictures (old and new) and read them.
+   Each change is annotated with the spec item(s) whose `ref` ranges contain it (old coordinates); `(new item?)` = outside
+   every item. `[strikethrough only]` = the client deleted that requirement; `[new strikethrough]` = partly deleted.
    Read every CHANGED / ADDED / REMOVED cell in context (open the new sheet dump around it). Version notes the client added
    (e.g. `【v1.5】…` rows) explain intent — quote them.
    Compare the two sheets' `visuals` in `index.json`: new/changed shapes or images → ask for screenshots as in

@@ -1,25 +1,46 @@
-"""Run: uv run python tests/test_spec_diff.py"""
-import sys
+"""Run: uv run --with openpyxl python tests/test_spec_diff.py"""
+import contextlib, io, json, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import openpyxl
+from openpyxl.comments import Comment
+from openpyxl.styles import Font
 import spec_diff
 
 
 def main():
-    old = [("A1", "Title"), ("B3", "remark_code"), ("H3", "48"), ("B4", "rule A"), ("B5", "rule B"), ("B6", "obsolete rule")]
-    # new: a row inserted at top (everything shifts by 1), 48 → 49, a rule added, a rule removed
-    new = [("A1", "Title"), ("A2", "[v1.5] change note"), ("B4", "remark_code"), ("H4", "49"), ("B5", "rule A"),
-           ("B6", "rule A2 (new)"), ("B7", "rule B")]
-    d = spec_diff.diff(old, new)
-    assert d["changed"] == [{"old_ref": "H3", "new_ref": "H4", "old": "48", "new": "49"}], d["changed"]
-    assert {x["new"] for x in d["added"]} == {"[v1.5] change note", "rule A2 (new)"}, d["added"]
-    assert d["removed"] == [{"old_ref": "B6", "old": "obsolete rule"}], d["removed"]
-    assert d["moved"] == 3  # remark_code, rule A, rule B only moved — not reported as changes
-    # items: S-1 covers rows 1–1 and 3–3 (two ranges), S-2 rows 4–5; the new row B6 maps back to old row 5
-    spec_diff.annotate(d, [{"id": "S-1", "ref": "A1–A1, B3–H3"}, {"id": "S-2", "ref": "B4–B5"}])
-    assert d["changed"][0]["items"] == ["S-1"] and d["removed"][0]["items"] == []
-    assert {x["new"]: x["items"] for x in d["added"]} == {"[v1.5] change note": ["S-1"], "rule A2 (new)": ["S-2"]}
+    d = Path(tempfile.mkdtemp())
+    wb = openpyxl.Workbook()
+    old = wb.active; old.title = "Batch_v1.4"
+    for r, (col, v) in enumerate([("A", "Title"), ("H", "remark 48"), ("B", "rule A"), ("B", "rule B"), ("B", "backup step"),
+                                  ("B", "obsolete rule")], 1):
+        old[f"{col}{r}"] = v
+    new = wb.create_sheet("Batch_v1.5")
+    rows = [("A", "Title"), ("A", "[v1.5] change note"), ("H", "remark 49"), ("B", "rule A"), ("B", "rule B"), ("B", "backup step")]
+    for r, (col, v) in enumerate(rows, 1):
+        new[f"{col}{r}"] = v
+    new["B6"].font = Font(strike=True)                       # backup step struck = removed by the client
+    new["B5"].comment = Comment("confirm with WB4", "client")  # comment added
+    wb.save(d / "spec.xlsx")
+    (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-1", "ref": "A1–H2"}, {"id": "S-2", "ref": "B3–B6"}]}))
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        spec_diff.main_args(["--sheets", "Batch_v1.4", "Batch_v1.5", str(d / "spec.xlsx"),
+                             "--json", str(d / "diff.json"), "--trace", str(d / "trace.json")])
+    text = out.getvalue()
+    recs = json.loads((d / "diff.json").read_text())
+    by = {(r["kind"], r["new_ref"] or r["old_ref"]): r for r in recs}
+
+    assert by[("changed", "H3")]["old"] == "remark 48" and by[("changed", "H3")]["new"] == "remark 49"
+    assert by[("changed", "H3")]["items"] == ["S-1"]                      # old row 2 is in S-1 (A1–H2)
+    assert by[("changed", "B6")]["new"] == "~~backup step~~" and by[("changed", "B6")]["tag"] == "strikethrough only"
+    assert "[comment: confirm with WB4]" in by[("changed", "B5")]["new"]
+    assert by[("row added", "row 2")]["items"] == ["S-1"]                 # added row belongs with the row before it
+    assert by[("row removed", "row 6")]["old"].endswith('"obsolete rule"') and by[("row removed", "row 6")]["items"] == ["S-2"]
+    assert not any(r["kind"] == "changed" and r["new_ref"] == "B4" for r in recs)  # rule A only moved: not a change
+    assert "[strikethrough only]" in text
     print("ok")
 
 

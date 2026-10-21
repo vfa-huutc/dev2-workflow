@@ -1,61 +1,408 @@
 # /// script
 # requires-python = ">=3.10"
+# dependencies = ["openpyxl>=3.1"]
 # ///
-"""Content diff of two spec sheet dumps (spec_xlsx.py sheets/*.txt), robust to inserted/deleted rows.
+"""Diff two spec workbooks (old -> new), two sheets of one workbook, or list struck text in a single workbook.
+Core diff engine by Long (spec-to-pr); dev2-workflow adds --sheets, --json and --trace.
 
-  uv run spec_diff.py <old_sheet.txt> <new_sheet.txt> [--json out.json] [--trace trace.json]
+Usage:
+  uv run spec_diff.py OLD.xlsx NEW.xlsx [--pictures] [--json out.json] [--trace trace.json]
+  uv run spec_diff.py BOOK.xlsx --sheets "<old sheet>" "<new sheet>" [--json …] [--trace …]   # versions side by side
+  uv run spec_diff.py OLD.xlsx NEW.xlsx --sheets "<old sheet>" "<new sheet>"                  # one sheet pair across books
+  uv run spec_diff.py NEW.xlsx          # no old version: list struck (removed) text only
+  uv run spec_diff.py --dump BOOK.xlsx  # every non-empty cell and shape text, e.g. a client QA workbook
 
-Cells are compared by value in reading order, so a row inserted near the top does not mark everything below as changed.
-Output: changed / added / removed cells with old and new coordinates, plus moved = cells whose text is identical but whose
-coordinate changed (needed to update `ref` ranges in trace.json/analysis.md).
+--json writes every change as a record {sheet, kind, old_ref, new_ref, old, new, tag, items}.
+--trace annotates each record with the spec items (trace.json `ref` ranges, old coordinates) it falls in; an added row
+belongs with the unchanged row just before it.
+
+--pictures writes each changed picture (old and new) to a fresh temp directory, never the repo,
+and prints the paths so they can be opened and compared.
+
+Compares cell text and comments, text in text boxes and shapes, and pictures (added/removed by
+content hash). Struck text is rendered as ~~text~~ per run, so partial strikethrough survives.
+Rows and shapes are aligned by content first, so an insert doesn't make everything after it look changed.
+Not covered: inserted columns (those show up as changed cells).
 """
-import argparse, difflib, json, re, sys
-from pathlib import Path
+import sys
+import argparse
+import datetime
+import difflib
+import hashlib
+import json
+import os
+import posixpath
+import re
+import tempfile
+import warnings
+import xml.etree.ElementTree as ET
+import zipfile
+
+import openpyxl
+
+# openpyxl warns that it drops shapes; this script reads shapes from the XML itself
+warnings.filterwarnings("ignore", message="DrawingML support is incomplete", category=UserWarning)
+from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.utils import get_column_letter
+
+PAIR_LIMIT = 2500  # beyond this many comparisons in one block, pair items by position
+RENAME_SIMILARITY = 0.5  # share of distinct cell text two sheets need in common to count as a rename
+VIEWABLE = {"png", "jpeg", "jpg", "gif", "webp"}  # formats the Read tool can show as images
+
+NS = {
+    "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+    "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "pr": "http://schemas.openxmlformats.org/package/2006/relationships",
+    "xdr": "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+    "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
+}
 
 
-def load(path):
-    cells = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        ref, _, value = line.partition("\t")
-        if ref:
-            cells.append((ref, re.sub(r"^(-?\d+)\.0$", r"\1", value)))  # dumps made before number normalisation
-    return cells
+def tag(prefix, name):
+    return f"{{{NS[prefix]}}}{name}"
 
 
-def row_of(ref):
-    return int(re.sub(r"^[A-Z]+", "", ref))
+def q(text):
+    return json.dumps(text, ensure_ascii=False)
 
 
-def diff(old, new):
-    a, b = [v for _, v in old], [v for _, v in new]
-    out = {"changed": [], "added": [], "removed": [], "moved": 0, "row_shift": []}
-    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
-    for tag, i1, i2, j1, j2 in sm.get_opcodes():
-        if tag == "equal":
-            for k in range(i2 - i1):
-                (ro, _), (rn, _) = old[i1 + k], new[j1 + k]
-                if ro != rn:
-                    out["moved"] += 1
-                    shift = row_of(rn) - row_of(ro)
-                    if not out["row_shift"] or out["row_shift"][-1]["shift"] != shift:
-                        out["row_shift"].append({"from_old_row": row_of(ro), "shift": shift})
-        elif tag == "replace":
-            # pair up line by line; extras become added/removed
-            for k in range(max(i2 - i1, j2 - j1)):
-                o = old[i1 + k] if i1 + k < i2 else None
-                n = new[j1 + k] if j1 + k < j2 else None
-                if o and n:
-                    out["changed"].append({"old_ref": o[0], "new_ref": n[0], "old": o[1], "new": n[1]})
-                elif n:
-                    out["added"].append({"new_ref": n[0], "new": n[1], "anchor_old_ref": old[i2 - 1][0]})
-                else:
-                    out["removed"].append({"old_ref": o[0], "old": o[1]})
-        elif tag == "insert":
-            anchor = old[i1 - 1][0] if i1 else None  # the unchanged cell just before the insertion
-            out["added"] += [{"new_ref": r, "new": v, "anchor_old_ref": anchor} for r, v in new[j1:j2]]
-        elif tag == "delete":
-            out["removed"] += [{"old_ref": r, "old": v} for r, v in old[i1:i2]]
+def strip_marks(text):
+    return text.replace("~~", "")
+
+
+def render(segs):
+    """Join (struck, text) segments, wrapping struck runs in ~~ and merging neighbours."""
+    merged = []
+    for struck, text in segs:
+        if not text:
+            continue
+        struck = struck and bool(text.strip())
+        if merged and merged[-1][0] == struck:
+            merged[-1][1] += text
+        else:
+            merged.append([struck, text])
+    return "".join(f"~~{t}~~" if s else t for s, t in merged)
+
+
+def change_tag(a, b):
+    if strip_marks(a) == strip_marks(b):
+        return "  [strikethrough only]"
+    if b.count("~~") > a.count("~~"):
+        return "  [new strikethrough]"
+    return ""
+
+
+# ---------- cells ----------
+
+def fmt_value(v):
+    if isinstance(v, datetime.datetime):
+        return v.isoformat(sep=" ").removesuffix(" 00:00:00")
+    if isinstance(v, (datetime.date, datetime.time)):
+        return v.isoformat()
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))  # Excel shows 1.0 as 1
+    return str(v)
+
+
+def cell_text(cell):
+    v = cell.value
+    text = ""
+    if v is not None:
+        whole = bool(cell.font and cell.font.strike)
+        if isinstance(v, CellRichText):
+            # A run with its own font decides its strike; a plain run inherits the cell font
+            text = render([(bool(i.font.strike), i.text) if isinstance(i, TextBlock) else (whole, str(i)) for i in v])
+        else:
+            text = render([(whole, fmt_value(v))])
+    if cell.comment is not None and cell.comment.text.strip():
+        text += f" [comment: {cell.comment.text.strip()}]"
+    return text
+
+
+class Item:
+    """A row of cells, or one drawing object; `sig` is what alignment compares."""
+
+    def __init__(self, where, sig, cells=None):
+        self.where = where
+        self.sig = sig
+        self.cells = cells  # {column index: text} for rows
+
+
+def sheet_rows(ws):
+    rows = []
+    for row in ws.iter_rows():
+        cells = {}
+        for c in row:
+            if c.value is not None or c.comment is not None:
+                t = cell_text(c)
+                if t:
+                    cells[c.column] = t
+        if row:
+            sig = "\x1f".join(f"{col}={t}" for col, t in sorted(cells.items()))
+            rows.append(Item(row[0].row, sig, cells))
+    while rows and not rows[-1].cells:
+        rows.pop()
+    return rows
+
+
+def row_summary(row):
+    return " | ".join(f"{get_column_letter(c)}={q(t)}" for c, t in sorted(row.cells.items()))
+
+
+# ---------- drawings (text boxes, shapes, pictures) ----------
+
+def part_rels(z, part):
+    folder, name = posixpath.split(part)
+    path = posixpath.join(folder, "_rels", name + ".rels")
+    if path not in z.namelist():
+        return {}
+    out = {}
+    for rel in ET.fromstring(z.read(path)).findall("pr:Relationship", NS):
+        if rel.get("TargetMode") == "External":
+            continue
+        target = rel.get("Target")
+        out[rel.get("Id")] = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(folder, target))
     return out
+
+
+def sheet_parts(z):
+    wb_rels = part_rels(z, "xl/workbook.xml")
+    sheets = ET.fromstring(z.read("xl/workbook.xml")).find("m:sheets", NS)
+    return {s.get("name"): wb_rels.get(s.get(tag("r", "id"))) for s in sheets}
+
+
+def walk(el):
+    """Every element under `el`, skipping mc:Fallback copies so shapes aren't counted twice."""
+    yield el
+    for child in el:
+        if child.tag != tag("mc", "Fallback"):
+            yield from walk(child)
+
+
+def shape_text(sp):
+    paras = []
+    for p in sp.iter(tag("a", "p")):
+        segs = []
+        for r in p:
+            if r.tag == tag("a", "r"):
+                rpr = r.find("a:rPr", NS)
+                struck = rpr is not None and rpr.get("strike") in ("sngStrike", "dblStrike")
+                segs.append((struck, r.findtext("a:t", "", NS)))
+            elif r.tag == tag("a", "fld"):
+                segs.append((False, r.findtext("a:t", "", NS)))
+            elif r.tag == tag("a", "br"):
+                segs.append((False, "\n"))
+        paras.append(render(segs))
+    return "\n".join(paras).strip()
+
+
+def drawing_items(z, sheet_part):
+    """Text shapes and pictures on a sheet, each placed at the cell under its top-left corner."""
+    shapes, pictures = [], []
+    names = set(z.namelist())
+    for dpath in part_rels(z, sheet_part).values() if sheet_part else ():
+        if not re.match(r"xl/drawings/drawing\d+\.xml$", dpath) or dpath not in names:
+            continue
+        drels = part_rels(z, dpath)
+        for anchor in ET.fromstring(z.read(dpath)):
+            frm = anchor.find("xdr:from", NS)
+            if frm is not None:
+                col, row = int(frm.findtext("xdr:col", "0", NS)), int(frm.findtext("xdr:row", "0", NS))
+                where, key = f"{get_column_letter(col + 1)}{row + 1}", (row, col)
+            else:
+                where, key = "?", (0, 0)
+            for el in walk(anchor):
+                if el.tag == tag("xdr", "sp"):
+                    text = shape_text(el)
+                    if text:
+                        shapes.append((key, Item(where, text)))
+                elif el.tag == tag("xdr", "pic"):
+                    blip = el.find(".//a:blip", NS)
+                    media = drels.get(blip.get(tag("r", "embed"))) if blip is not None else None
+                    digest = hashlib.sha1(z.read(media)).hexdigest()[:10] if media in names else "unknown"
+                    item = Item(where, f"image {digest}")
+                    item.media = (z, media) if media in names else None
+                    pictures.append((key, item))
+    order = lambda items: [i for _, i in sorted(items, key=lambda x: x[0])]
+    return order(shapes), order(pictures)
+
+
+# ---------- alignment ----------
+
+def pair_key(sig):
+    """What pairing compares: the text without strike marks or comments, so adding a comment or striking a cell
+    still pairs the row with its old self (the change is then reported precisely)."""
+    return re.sub(r" \[comment: [^\]]*\]", "", strip_marks(sig))
+
+
+def pair_items(old, new):
+    if len(old) * len(new) > PAIR_LIMIT:
+        n = min(len(old), len(new))
+        return list(zip(old[:n], new[:n])) + [(o, None) for o in old[n:]] + [(None, r) for r in new[n:]]
+    pairs, j = [], 0
+    for o in old:
+        best, best_k = 0.0, None
+        for k in range(j, len(new)):
+            r = difflib.SequenceMatcher(None, pair_key(o.sig), pair_key(new[k].sig), autojunk=False).ratio()
+            if r > best:
+                best, best_k = r, k
+        if best_k is not None and best >= 0.5:
+            pairs += [(None, new[k]) for k in range(j, best_k)]
+            pairs.append((o, new[best_k]))
+            j = best_k + 1
+        else:
+            pairs.append((o, None))
+    pairs += [(None, new[k]) for k in range(j, len(new))]
+    return pairs
+
+
+def aligned_changes(old, new):
+    sm = difflib.SequenceMatcher(None, [i.sig for i in old], [i.sig for i in new], autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op != "equal":
+            yield from pair_items(old[i1:i2], new[j1:j2])
+
+
+def anchors(old, new):
+    """Old row number of the unchanged row just before each new row (where an added row belongs)."""
+    sm = difflib.SequenceMatcher(None, [i.sig for i in old], [i.sig for i in new], autojunk=False)
+    out = {}
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        for k in range(j1, j2):
+            out[new[k].where] = old[i1 + (k - j1)].where if op == "equal" else (old[i1 - 1].where if i1 else None)
+    return out
+
+
+def diff_rows(old, new, records=None):
+    lines = []
+    anchor = anchors(old, new) if records is not None else {}
+    for o, n in aligned_changes(old, new):
+        if o and n:
+            for col in sorted(set(o.cells) | set(n.cells)):
+                a, b = o.cells.get(col, ""), n.cells.get(col, "")
+                if a != b:
+                    moved = f" (old row {o.where})" if o.where != n.where else ""
+                    lines.append(f"  {get_column_letter(col)}{n.where}{moved}: {q(a)} -> {q(b)}{change_tag(a, b)}")
+                    if records is not None:
+                        L = get_column_letter(col)
+                        records.append({"kind": "changed", "old_ref": f"{L}{o.where}", "new_ref": f"{L}{n.where}",
+                                        "old": a, "new": b, "tag": change_tag(a, b).strip(" []"), "old_row": o.where})
+        elif o and o.cells:
+            lines.append(f"  - old row {o.where} removed: {row_summary(o)}")
+            if records is not None:
+                records.append({"kind": "row removed", "old_ref": f"row {o.where}", "new_ref": None,
+                                "old": row_summary(o), "new": None, "tag": "", "old_row": o.where})
+        elif n and n.cells:
+            lines.append(f"  + row {n.where} added: {row_summary(n)}")
+            if records is not None:
+                records.append({"kind": "row added", "old_ref": None, "new_ref": f"row {n.where}",
+                                "old": None, "new": row_summary(n), "tag": "", "old_row": anchor.get(n.where)})
+    return lines
+
+
+def diff_drawn(old, new, label, seen=None, records=None):
+    lines = []
+    for o, n in aligned_changes(old, new):
+        if seen is not None:
+            seen.append((o, n))
+        if records is not None:
+            ref = (o or n).where
+            records.append({"kind": f"{label} " + ("changed" if o and n else "removed" if o else "added"),
+                            "old_ref": o.where if o else None, "new_ref": n.where if n else None,
+                            "old": o.sig if o else None, "new": n.sig if n else None,
+                            "tag": change_tag(o.sig, n.sig).strip(" []") if o and n else "",
+                            "old_row": int(re.sub(r"^[A-Z]+", "", ref)) if re.match(r"^[A-Z]+\d+$", ref or "") else None})
+        if o and n:
+            moved = f" (old {o.where})" if o.where != n.where else ""
+            lines.append(f"  ~ {label} at {n.where}{moved}: {q(o.sig)} -> {q(n.sig)}{change_tag(o.sig, n.sig)}")
+        elif o:
+            lines.append(f"  - {label} removed (was at {o.where}): {q(o.sig)}")
+        else:
+            lines.append(f"  + {label} added at {n.where}: {q(n.sig)}")
+    return lines
+
+
+# ---------- workbooks ----------
+
+class Book:
+    def __init__(self, path):
+        self.path = path
+        # data_only: show cached formula results like Excel does, not "=SUM(...)"
+        self.wb = openpyxl.load_workbook(path, rich_text=True, data_only=True)
+        self.zip = zipfile.ZipFile(path)
+        self.parts = sheet_parts(self.zip)
+        self._cache = {}
+
+    def sheet(self, name):
+        if name not in self._cache:
+            shapes, pictures = drawing_items(self.zip, self.parts.get(name))
+            self._cache[name] = (sheet_rows(self.wb[name]), shapes, pictures)
+        return self._cache[name]
+
+    def texts(self, name):
+        rows, shapes, _ = self.sheet(name)
+        return {strip_marks(t) for r in rows for t in r.cells.values()} | {strip_marks(s.sig) for s in shapes}
+
+
+def heading(book, name, count, label="changes"):
+    state = book.wb[name].sheet_state
+    hidden = "" if state == "visible" else f" ({state})"
+    return f"== {name}{hidden}: {count} {label}"
+
+
+def match_renames(old, new, removed, added):
+    """Pair removed and added sheets whose content mostly matches; name overlap alone is only a hint."""
+    scores = []
+    for o in removed:
+        for n in added:
+            a, b = old.texts(o), new.texts(n)
+            if a | b:
+                scores.append((len(a & b) / len(a | b), o, n))
+    renames, used_old, used_new = {}, set(), set()
+    for score, o, n in sorted(scores, reverse=True):
+        if score >= RENAME_SIMILARITY and o not in used_old and n not in used_new:
+            renames[n] = (o, score)
+            used_old.add(o)
+            used_new.add(n)
+    return renames
+
+
+def base_name(name):
+    return re.sub(r"^【[^】]*】", "", name)
+
+
+def sheet_lines(old, old_name, new, new_name, pics, records=None):
+    new_rows, new_shapes, new_pics = new.sheet(new_name)
+    old_rows, old_shapes, old_pics = old.sheet(old_name) if old_name else ([], [], [])
+    if not old_name:
+        rows = [f"  + row {r.where}: {row_summary(r)}" for r in new_rows if r.cells]
+        if records is not None:
+            records += [{"kind": "row added", "old_ref": None, "new_ref": f"row {r.where}", "old": None,
+                         "new": row_summary(r), "tag": "new sheet", "old_row": None} for r in new_rows if r.cells]
+    else:
+        rows = diff_rows(old_rows, new_rows, records)
+    return (rows + diff_drawn(old_shapes, new_shapes, "shape text", records=records)
+            + diff_drawn(old_pics, new_pics, "picture", pics, records))
+
+
+def extract_pictures(changes):
+    out = tempfile.mkdtemp(prefix="spec-diff-pictures-")
+    print(f"changed pictures extracted to {out}:")
+    for idx, (sheet, o, n) in enumerate(changes, 1):
+        files = []
+        for side, item in (("old", o), ("new", n)):
+            if item is None or item.media is None:
+                continue
+            z, media = item.media
+            ext = media.rsplit(".", 1)[-1].lower()
+            path = os.path.join(out, f"{idx:02d}_{side}.{ext}")
+            with open(path, "wb") as f:
+                f.write(z.read(media))
+            note = "" if ext in VIEWABLE else f" ({ext} can't be viewed as an image; ask the user to check it)"
+            files.append(f"{side}={path}{note}")
+        kind = "replaced" if o and n else ("added" if n else "removed")
+        print(f"  {sheet} {(n or o).where} {kind}: " + "  ".join(files))
 
 
 def ranges(ref):
@@ -68,34 +415,134 @@ def ranges(ref):
     return out
 
 
-def annotate(d, trace_items):
-    """Attach the spec item(s) whose ref ranges contain each change (old coordinates)."""
-    for c in d["changed"] + d["removed"] + d["added"]:
-        ref = c.get("old_ref") or c.get("anchor_old_ref")  # added cells belong with the cell just before them
-        r = row_of(ref) if ref else 0
-        c["items"] = [i["id"] for i in trace_items if any(a <= r <= b for a, b in ranges(i.get("ref")))]
+def annotate(records, trace_items):
+    for r in records:
+        row = r.get("old_row")
+        r["items"] = [i["id"] for i in trace_items if row and any(a <= row <= b for a, b in ranges(i.get("ref")))]
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser()
-    p.add_argument("old"); p.add_argument("new"); p.add_argument("--json"); p.add_argument("--trace")
-    a = p.parse_args(argv)
-    d = diff(load(a.old), load(a.new))
-    if a.trace:
-        annotate(d, json.loads(Path(a.trace).read_text())["items"])
-    if a.json:
-        Path(a.json).write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-    for c in d["changed"]:
-        print(f"CHANGED {c['old_ref']} → {c['new_ref']} {c.get('items') or ''}\n  - {c['old'][:200]}\n  + {c['new'][:200]}")
-    for c in d["added"]:
-        print(f"ADDED   {c['new_ref']} {c.get('items') or '(new item?)' if 'items' in c else ''}\n  + {c['new'][:200]}")
-    for c in d["removed"]:
-        print(f"REMOVED {c['old_ref']} {c.get('items') or ''}\n  - {c['old'][:200]}")
-    print(f"\n{len(d['changed'])} changed, {len(d['added'])} added, {len(d['removed'])} removed, "
-          f"{d['moved']} unchanged cells moved (row shifts: {d['row_shift']})")
-    if a.json:
-        print(f"diff: {Path(a.json).resolve()}")
+def write_json(path, records, trace=None):
+    if trace:
+        annotate(records, json.loads(open(trace, encoding="utf-8").read())["items"])
+        for r in records:
+            print(f"  {r['sheet']} {r['kind']} {r['new_ref'] or r['old_ref']}: items {r['items'] or '(new item?)'}")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(records, f, ensure_ascii=False, indent=1)
+    print(f"diff: {os.path.abspath(path)}")
+
+
+def diff_sheet_pair(old_path, new_path, old_sheet, new_sheet, pictures=False, json_out=None, trace=None):
+    """Diff one sheet against another — in the same workbook (versions side by side) or across two workbooks."""
+    old = Book(old_path)
+    new = old if new_path == old_path else Book(new_path)
+    for book, name in ((old, old_sheet), (new, new_sheet)):
+        if name not in book.wb.sheetnames:
+            sys.exit(f"sheet not found in {book.path}: {name!r} (sheets: {book.wb.sheetnames})")
+    pics, records = [], []
+    lines = sheet_lines(old, old_sheet, new, new_sheet, pics, records)
+    print(f"old: {old_path} [{old_sheet}]\nnew: {new_path} [{new_sheet}]")
+    print(heading(new, new_sheet, len(lines)))
+    print("\n".join(lines))
+    print(f"total: {len(lines)} changed lines")
+    for r in records:
+        r["sheet"] = new_sheet
+    if json_out:
+        write_json(json_out, records, trace)
+    if pictures and pics:
+        extract_pictures([(new_sheet, o, n) for o, n in pics])
+
+
+def diff_workbooks(old_path, new_path, pictures=False, json_out=None, trace=None):
+    old, new = Book(old_path), Book(new_path)
+    old_names, new_names = old.wb.sheetnames, new.wb.sheetnames
+    all_records = []
+    removed = [n for n in old_names if n not in new_names]
+    added = [n for n in new_names if n not in old_names]
+    renames = match_renames(old, new, removed, added)
+    renamed_from = {o for o, _ in renames.values()}
+    print(f"old: {old_path}\nnew: {new_path}")
+    for n, (o, score) in renames.items():
+        print(f"sheet renamed: {o} -> {n} ({score:.0%} of text shared)")
+    for o in removed:
+        if o not in renamed_from:
+            hints = [n for n in added if n not in renames and (base_name(o) in n or base_name(n) in o)]
+            hint = f" (possible rename, content differs: {', '.join(hints)})" if hints else ""
+            print(f"sheet removed: {o}{hint}")
+    for n in added:
+        if n not in renames:
+            print(f"sheet added: {n}")
+    total, picture_changes = 0, []
+    for name in new_names:
+        source = name if name in old_names else renames.get(name, (None,))[0]
+        pics, records = [], []
+        lines = sheet_lines(old, source, new, name, pics, records)
+        for r in records:
+            r["sheet"] = name
+        all_records += records
+        picture_changes += [(name, o, n) for o, n in pics]
+        if lines:
+            total += len(lines)
+            print(heading(new, name, len(lines)) + (f" (vs old sheet {source})" if source and source != name else ""))
+            print("\n".join(lines))
+    print(f"total: {total} changed lines")
+    if json_out:
+        write_json(json_out, all_records, trace)
+    if pictures and picture_changes:
+        extract_pictures(picture_changes)
+
+
+def list_struck(path):
+    book = Book(path)
+    print(f"workbook: {path} (no old version; struck text = removed)")
+    total = 0
+    for name in book.wb.sheetnames:
+        rows, shapes, _ = book.sheet(name)
+        lines = [f"  {get_column_letter(c)}{r.where}: {q(t)}" for r in rows for c, t in sorted(r.cells.items()) if "~~" in t]
+        lines += [f"  shape text at {s.where}: {q(s.sig)}" for s in shapes if "~~" in s.sig]
+        if lines:
+            total += len(lines)
+            print(heading(book, name, len(lines), "items with struck text"))
+            print("\n".join(lines))
+    print(f"total: {total} items with struck text")
+
+
+def dump(path):
+    book = Book(path)
+    print(f"workbook: {path} (full dump)")
+    for name in book.wb.sheetnames:
+        rows, shapes, _ = book.sheet(name)
+        lines = [f"  row {r.where}: {row_summary(r)}" for r in rows if r.cells]
+        lines += [f"  shape text at {s.where}: {q(s.sig)}" for s in shapes]
+        if lines:
+            print(heading(book, name, len(lines), "rows and shapes"))
+            print("\n".join(lines))
+
+
+def main_args(argv=None):
+    ap = argparse.ArgumentParser(usage=__doc__)
+    ap.add_argument("workbooks", nargs="+")
+    ap.add_argument("--pictures", action="store_true")
+    ap.add_argument("--dump", action="store_true")
+    ap.add_argument("--sheets", nargs=2, metavar=("OLD_SHEET", "NEW_SHEET"))
+    ap.add_argument("--json")
+    ap.add_argument("--trace")
+    args = ap.parse_args(argv)
+    if args.sheets:
+        if len(args.workbooks) not in (1, 2):
+            sys.exit("--sheets takes one workbook (both sheets in it) or two (old, new)")
+        old_path, new_path = args.workbooks[0], args.workbooks[-1]
+        diff_sheet_pair(old_path, new_path, *args.sheets, pictures=args.pictures, json_out=args.json, trace=args.trace)
+    elif args.dump and len(args.workbooks) == 1:
+        dump(args.workbooks[0])
+    elif args.dump:
+        sys.exit("--dump takes one workbook")
+    elif len(args.workbooks) == 2:
+        diff_workbooks(*args.workbooks, pictures=args.pictures, json_out=args.json, trace=args.trace)
+    elif len(args.workbooks) == 1:
+        list_struck(args.workbooks[0])
+    else:
+        sys.exit(__doc__)
 
 
 if __name__ == "__main__":
-    main()
+    main_args()

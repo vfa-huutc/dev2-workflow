@@ -13,6 +13,9 @@ inside WS. No workspace → tell the dev to run `/dev2-workflow:setup` first and
 1. **Set up** `qa/<feature>/spec/`, copy the spec there. Read `qa/profile.md` (project conventions).
 2. **Dump / read the spec** by source:
    - Excel: `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<file> qa/<feature>/spec/dump`
+     The dump keeps `~~struck~~` (removed) text and ` [comment: …]` (conventions), and extracts embedded pictures to
+     `spec/dump/images/` — read them directly. To see what the client deleted in a sheet:
+     `uv run PLUGIN/scripts/spec_diff.py qa/<feature>/spec/<file>` (lists struck text only).
    - PDF / images: Read tool, page by page. Word (.docx): the `docx` skill if available, else ask for a PDF export.
    - Markdown / text: read directly.
    - Figma: the Figma connector if connected (frames + text), else ask for exported PNG/PDF of each frame.
@@ -22,7 +25,10 @@ inside WS. No workspace → tell the dev to run `/dev2-workflow:setup` first and
    skip `WIP*`, `SheetN`, `*_BỎ`, hidden older versions. Show the list (sheet, version, why) and get the dev's OK.
 4. **Visuals = checkpoint 0.** For every picked sheet with `visuals`, list each (sheet, `from`–`to` range, kind, any text
    inside the shape). Shape text is spec content too (often notes or open questions) — include it.
-   Ask the dev to screenshot images/flowcharts/charts into `qa/<feature>/spec/images/` named `<sheetNo>_<range>.png`.
+   Pictures with a `file` were extracted automatically: read them (they often hold file layouts or tables). Ask the dev
+   to screenshot only what has no file — shapes, flowcharts, charts, groups — into `qa/<feature>/spec/images/` named
+   `<sheetNo>_<range>.png`. Also look at pictures on hidden draft sheets of the same batch: they may fill gaps the
+   picked sheet leaves blank.
    Read any screenshots provided. Do not analyse an area whose screenshot is missing — mark it.
 5. **Write `analysis.md`**: per spec item `S-<sheetNo>-<nn>` (non-Excel: `S-<pageNo>-<nn>`): title, source ref (sheet + cells),
    type `UI | API | Batch | Native` (native mobile app screens), flow/steps, inputs & params, DB tables (read/write, keys), branches & conditions, error codes + exact messages,
