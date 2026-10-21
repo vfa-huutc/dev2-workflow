@@ -8,10 +8,12 @@ templates/Testcase_template.xlsx); a project with another template passes --layo
   uv run tc_xlsx.py write   <cases.json> <out.xlsx> [--template T] [--layout L] [--project P]
   uv run tc_xlsx.py results <results.json> <out.xlsx> --sheet S --round N [--date YYYY-MM-DD] [--layout L]
   uv run tc_xlsx.py read    <xlsx> --sheet S [--layout L]               -> cases JSON on stdout
-  uv run tc_xlsx.py import  <team.xlsx> <working copy.xlsx> --sheet S --feature F --layout L > cases.json
+  uv run tc_xlsx.py import  <team.xlsx> <working copy.xlsx> --sheet S --feature F --layout L [--rows 544-633] > cases.json
         existing hand-written test cases: copies the workbook (the original is never touched), gives every case row a
         stable id TC-<F>-NNNN in the layout's (hidden) id column — ids already there are kept on re-import — fills
         merged / blank large & medium items down, and prints cases.json. Results are then written to the working copy.
+        Struck text is removed text: struck runs are dropped, fully struck and hidden rows are left out (one that had an
+        id becomes obsolete). --rows limits it to one feature's rows of a sheet that holds several.
   uv run tc_xlsx.py relabel <template.xlsx> <out.xlsx> --lang en[,ja,vi,ko] [--layout L]   (header language variant)
   uv run tc_xlsx.py layout                                               -> print the default layout JSON
   uv run tc_xlsx.py coverage <cases.json> [--na coverage.md] [--trace trace.json] -> spec item × kind matrix; exit 1 on gaps
@@ -26,6 +28,7 @@ import argparse, copy, datetime, json, re, sys
 from pathlib import Path
 
 import openpyxl
+from openpyxl.cell.rich_text import CellRichText, TextBlock
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "templates" / "Testcase_template.xlsx"
 DEFAULT_LAYOUT = {
@@ -179,34 +182,110 @@ def read(path, sheet, L):
     json.dump({"sheet": sheet, "cases": out}, sys.stdout, ensure_ascii=False, indent=1)
 
 
-def import_sheet(src, out, sheet, feature, L):
-    wb = openpyxl.load_workbook(src)
+def expected_lines(text):
+    """Expected cell text -> atomic lines; a bullet left alone after its struck line was dropped is not a line."""
+    lines = [x.strip() for x in str(text or "").split("\n")]
+    return [x[2:] if x.startswith("- ") else x for x in lines if x and x not in ("-", "・", "•")]
+
+
+def live_text(cell):
+    """Cell text with struck runs dropped (struck = removed by the sheet's authors), and whether it had text at all."""
+    v = cell.value
+    if v is None:
+        return "", False
+    whole = bool(cell.font and cell.font.strike)
+    if isinstance(v, CellRichText):
+        # a run with its own font decides its strike; a plain run inherits the cell font
+        text = "".join(("" if i.font.strike else i.text) if isinstance(i, TextBlock) else ("" if whole else str(i)) for i in v)
+        return text.strip(), bool(str(v).strip())
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    text = "" if whole else (v.isoformat(sep=" ") if isinstance(v, datetime.datetime) else str(v))
+    return text.strip(), bool(str(v).strip())
+
+
+def team_rows(ws, L, rows=None):
+    """Case rows of a hand-written sheet (load it with rich_text=True, data_only=True). Merged cells and blank large /
+    medium items are carried down; hidden rows and rows whose small item and expected are entirely struck are left out.
+    Returns (cases, skipped): cases = [{"row", "no", <layout keys>: text}], skipped = [(row, "hidden" | "struck")]."""
+    carry = {}
+    for m in ws.merged_cells.ranges:  # a merged label belongs to every cell of its range
+        top = ws.cell(m.min_row, m.min_col)
+        for r in range(m.min_row, m.max_row + 1):
+            for c in range(m.min_col, m.max_col + 1):
+                carry[(r, c)] = top
+    lo, hi = rows or (L["first_row"], ws.max_row)
+    cases, skipped, last = [], [], {}
+    for r in range(max(lo, L["first_row"]), min(hi, ws.max_row) + 1):
+        c, had = {"row": r}, {}
+        for k, col in L["cols"].items():
+            cell = ws[f"{col}{r}"]
+            c[k], had[k] = live_text(carry.get((r, cell.column), cell))
+        for k in ("large", "medium"):  # blank = same as the row above
+            if c.get(k):
+                last[k] = c[k]
+            elif k in last:
+                c[k] = last[k]
+        if not (had.get("small") or had.get("expected")):
+            continue
+        if ws.row_dimensions[r].hidden:
+            skipped.append((r, "hidden"))
+            continue
+        if not (c.get("small") or c.get("expected")):
+            skipped.append((r, "struck"))
+            continue
+        no = ws[f"{L['no_col']}{r}"].value if L.get("no_col") else None
+        c["no"] = int(no) if isinstance(no, (int, float)) and float(no).is_integer() else None
+        cases.append(c)
+    return cases, skipped
+
+
+def import_sheet(src, out, sheet, feature, L, rows=None):
+    texts = openpyxl.load_workbook(src, rich_text=True, data_only=True)[sheet]  # what the sheet shows
+    found, skipped = team_rows(texts, L, rows)
+    wb = openpyxl.load_workbook(src, rich_text=True)  # the working copy keeps formulas and formatting
     ws = wb[sheet]
+    cols, idc = L["cols"], L["id_col"]
+    used = [int(m[1]) for r in range(L["first_row"], ws.max_row + 1)
+            if (m := re.match(rf"TC-{re.escape(feature)}-(\d{{4}})$", str(ws[f"{idc}{r}"].value or "")))]
+    n, cases = max(used, default=0), []
+    for f in found:
+        r = f["row"]
+        tc = ws[f"{idc}{r}"].value
+        if not tc:
+            n += 1
+            tc = ws[f"{idc}{r}"] = f"TC-{feature}-{n:04d}"
+        c = {k: f[k] for k in cols}
+        c["expected"] = expected_lines(c.get("expected"))
+        c["id"] = tc
+        c["trace"] = str(ws[f"{L['trace_col']}{r}"].value or "") if L.get("trace_col") else ""
+        c["obsolete"] = c["trace"].startswith("OBSOLETE")
+        m = re.match(r"(?:OBSOLETE; )?\[(\w+)\] ?(.*)", c["trace"])
+        if m:
+            c["kind"], c["trace"] = m[1], ("OBSOLETE; " if c["obsolete"] else "") + m[2]
+        cases.append(c)
+    # a row an earlier import gave an id and the team has since struck or hidden: obsolete, so its test is deleted
+    for r, why in skipped:
+        tc = ws[f"{idc}{r}"].value
+        if tc:
+            cases.append({**{k: "" for k in cols}, "expected": [], "id": tc, "trace": f"OBSOLETE; {why} in the team sheet",
+                          "obsolete": True})
     for rng in list(ws.merged_cells.ranges):  # merged large/medium labels: the value lives in the top-left cell only
         top = ws.cell(rng.min_row, rng.min_col).value
         ws.unmerge_cells(str(rng))
         for row in ws.iter_rows(min_row=rng.min_row, max_row=rng.max_row, min_col=rng.min_col, max_col=rng.max_col):
             for cell in row:
                 cell.value = top
-    cols, idc = L["cols"], L["id_col"]
-    used = [int(m[1]) for r in range(L["first_row"], ws.max_row + 1)
-            if (m := re.match(rf"TC-{re.escape(feature)}-(\d{{4}})$", str(ws[f"{idc}{r}"].value or "")))]
-    n, last = max(used, default=0), {}
-    for r in range(L["first_row"], ws.max_row + 1):
-        for k in ("large", "medium"):  # blank = same as the row above
-            v = ws[f"{cols[k]}{r}"].value
-            if v:
-                last[k] = v
-            elif k in last:
-                ws[f"{cols[k]}{r}"] = last[k]
-        if not (ws[f"{cols['small']}{r}"].value or ws[f"{cols['expected']}{r}"].value) or ws[f"{idc}{r}"].value:
-            continue
-        n += 1
-        ws[f"{idc}{r}"] = f"TC-{feature}-{n:04d}"
+    for f in found:  # each case row shows its own large / medium item in the working copy
+        for k in ("large", "medium"):
+            if not ws[f"{cols[k]}{f['row']}"].value:
+                ws[f"{cols[k]}{f['row']}"] = f[k]
     ws.column_dimensions[idc].hidden = True
     wb.save(out)
-    read(out, sheet, L)
-    print(f"\nimported -> {Path(out).resolve()} (ids in hidden column {idc})", file=sys.stderr)
+    json.dump({"sheet": sheet, "cases": cases}, sys.stdout, ensure_ascii=False, indent=1)
+    counts = {why: sum(1 for _, w in skipped if w == why) for why in ("hidden", "struck")}
+    print(f"\nimported {len(found)} cases -> {Path(out).resolve()} (ids in hidden column {idc}); "
+          f"left out: {counts['hidden']} hidden, {counts['struck']} struck rows", file=sys.stderr)
 
 
 def coverage(cases_path, na_path=None, trace_path=None):
@@ -270,7 +349,7 @@ def main(argv=None):
     r.add_argument("--date", default=datetime.date.today().isoformat())
     rd = sub.add_parser("read"); rd.add_argument("path"); rd.add_argument("--sheet", required=True)
     im = sub.add_parser("import"); im.add_argument("src"); im.add_argument("out"); im.add_argument("--sheet", required=True)
-    im.add_argument("--feature", required=True)
+    im.add_argument("--feature", required=True); im.add_argument("--rows", help="FIRST-LAST: one feature's rows")
     rl = sub.add_parser("relabel"); rl.add_argument("template"); rl.add_argument("out"); rl.add_argument("--lang", required=True)
     sub.add_parser("layout")
     cv = sub.add_parser("coverage"); cv.add_argument("cases"); cv.add_argument("--na"); cv.add_argument("--trace")
@@ -291,7 +370,10 @@ def main(argv=None):
     elif a.cmd == "read":
         read(a.path, a.sheet, L)
     elif a.cmd == "import":
-        import_sheet(a.src, a.out, a.sheet, a.feature, L)
+        m = re.fullmatch(r"(\d+)-(\d+)", a.rows or "")
+        if a.rows and not m:
+            sys.exit(f"--rows wants FIRST-LAST, got {a.rows!r}")
+        import_sheet(a.src, a.out, a.sheet, a.feature, L, (int(m[1]), int(m[2])) if m else None)
     else:
         relabel(a.template, a.out, a.lang.split(","), L)
 

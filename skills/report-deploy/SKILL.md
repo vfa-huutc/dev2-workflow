@@ -6,8 +6,8 @@ description: Build the HTML report for a test run, write results back into the t
 # report-deploy
 
 Read `PLUGIN/docs/conventions.md` first. Input: the run dir (default: latest `qa/<feature>/run-*`). No run with a
-`results.json` → `/dev2-workflow:test-run` first. A run without `verdicts.json` (verifier not run) → its OKs are
-unverified: say so to the dev before deploying.
+`results.json` → `/dev2-workflow:test-run` first. A run whose `results.json` has no `verifier` block (verdicts never
+applied) → its OKs are unverified: say so to the dev before deploying.
 
 0. A subset run (`only` in its `results.json`) is never deployed or written to the Excel: tell the dev and stop.
    Precondition: status.json `step: test-run`, `waiting_on: reviewed` (the dev looked at the local preview). If not, build/serve

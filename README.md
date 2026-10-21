@@ -61,10 +61,11 @@ Each step also runs on its own; it names the step to run first when its input is
 - **the team already has test cases**: `testcase-gen` → "Existing test cases" (`tc_xlsx.py import`, original file untouched), then `test-run`;
 - **only a Q&A list from a spec**: `spec-analyze` → `qa-questions`;
 - **the client sent a new spec version**: `spec-diff` → `testcase-gen` → `test-run`;
-- **re-publish an existing run**: `report-deploy`.
+- **re-publish an existing run**: `report-deploy`;
+- **implement a spec change in the app**: `spec-to-code` (reuses the feature's spec-diff, then runs the affected cases).
 
 First run in a repo: `/dev2-workflow:setup`. Everything goes to a **workspace outside git** (default
-`<repo parent>/dev2-workspace/<repo-name>/`, mapped in `~/.dev2-workflow/projects.json`) — the project repo only gets the Playwright tests in `tests/e2e-playwright/`, which you review and commit
+`<repo parent>/dev2-workspace/<repo-name>/`, mapped in `~/.dev2-workflow/projects.json`) — the project repo only gets the Playwright tests in `tests/e2e-playwright/` (plus your app changes from `spec-to-code`, left uncommitted), which you review and commit
 ([docs/tests-in-repo.md](docs/tests-in-repo.md)). It reuses a known **profile** from `profiles/` when the
 project matches one (each profile's `profile.md` says what it covers), otherwise writes the project's own `qa/profile.md` +
 helpers, and can offer them back as a new profile.

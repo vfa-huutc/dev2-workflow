@@ -19,7 +19,7 @@ Read `qa/<feature>/status.json` (absent = start) and route:
 | `qa-questions` / `testcase-gen` | answers already applied (`answers` file) → `dev2-workflow:testcase-gen`; questions in `open` stay assumption cases. New answers to those → Mode B again |
 | `spec-diff` / `screenshots` | stop until the dev adds them, then finish spec-diff (read them, complete `spec-diff-<ver>.md`) |
 | `spec-diff` / `testcase-gen` | `dev2-workflow:testcase-gen` (applies the diff) |
-| `testcase-gen` / `testcase-audit` | coverage gate: `tc_xlsx.py coverage … --na … --trace …` must exit 0, else back to testcase-gen; then `dev2-workflow:testcase-audit` |
+| `testcase-gen` / `testcase-audit` | coverage gate: `tc_xlsx.py coverage … --na … --trace …` must exit 0, else back to testcase-gen; then `dev2-workflow:testcase-audit`. **Imported set** (`imported: true`): coverage is information — show the gaps, don't send it back; ask the dev whether to audit. Skipped → `{"step": "testcase-audit", "waiting_on": "approved", "since": "<ISO date>", "notes": "audit skipped (imported set)"}`, then test-run |
 | `testcase-audit` / `dev approval` | **checkpoint 2** — stop until the dev approves the audit fixes |
 | `testcase-audit` / `approved` | `dev2-workflow:test-run` (**checkpoint 3** fresh local DB and profile checkpoints happen inside) |
 | `test-run` / `local report review` | **checkpoint 5** — stop until the dev has reviewed the local preview |

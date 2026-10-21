@@ -10,8 +10,8 @@
   uv run golden_compare.py score   <WS>/golden/<case> <WS>/qa/_golden-<case> <match.json> [<match-02.json> …] [--max-drop 0.05] [--plugin-rev R]
 
 freeze   copies the feature's approved inputs (spec/, analysis.md, trace.json with tc cleared, qa.json, qa-answers-*.md,
-         scope.md) to <case>/inputs/ and extracts the manual cases to <case>/golden.json (G-<No>; merged large/medium
-         labels carried down; hidden rows and fully struck rows left out).
+         scope.md) to <case>/inputs/ and extracts the manual cases to <case>/golden.json (G-<No>), read like
+         `tc_xlsx.py import` reads a team sheet: labels carried down, struck runs dropped, hidden / struck rows left out.
 prepare  recreates the scratch feature folder from <case>/inputs/ (outputs of the last run removed). With --reference,
          writes <scratch>/reference.xlsx = that workbook without the golden sheet (and the --reference-drop sheets given
          at freeze), so generation can't copy the answers.
@@ -28,48 +28,24 @@ from pathlib import Path
 import openpyxl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from spec_diff import cell_text  # noqa: E402  (renders struck runs as ~~text~~)
-from tc_xlsx import DEFAULT_LAYOUT, load_layout  # noqa: E402
+from tc_xlsx import DEFAULT_LAYOUT, expected_lines, load_layout, team_rows  # noqa: E402  (one reader for hand-written sheets)
 
-MARKS = re.compile(r" \[(?:red|fill [^\]]*|red, fill [^\]]*)\]")  # change-marker hints, not case text
 INPUTS = ["spec", "analysis.md", "trace.json", "qa.json", "scope.md", "QA_*.xlsx"]
 OUTPUTS = ["cases.json", "coverage.md", "audit.md", "audit-*.md", "Testcase_*.xlsx", "status.json", "reference.xlsx",
            "score.json", "match.json", "run-*", "code-review-*.md"]
 
 
 def extract(xlsx, sheet, L, rows=None):
-    """Manual cases of one sheet (or a row range of it), in the layout's columns."""
+    """Manual cases of one sheet (or a row range of it), read like tc_xlsx import reads a team sheet."""
     ws = openpyxl.load_workbook(xlsx, rich_text=True, data_only=True)[sheet]
-    # a label merged down a block (large/medium item) belongs to every row of it
-    carry = {}
-    for m in ws.merged_cells.ranges:
-        top = ws.cell(m.min_row, m.min_col)
-        for r in range(m.min_row, m.max_row + 1):
-            carry[(r, m.min_col)] = top
-    lo, hi = rows or (L["first_row"], ws.max_row)
-    out, skipped, seen = [], {"hidden": 0, "struck": 0}, set()
-    for r in range(max(lo, L["first_row"]), hi + 1):
-        if ws.row_dimensions[r].hidden:
-            skipped["hidden"] += 1
-            continue
-        c = {}
-        for k, col in L["cols"].items():
-            cell = ws[f"{col}{r}"]
-            cell = carry.get((r, cell.column), cell)
-            c[k] = MARKS.sub("", cell_text(cell)).strip()
-        if not (c.get("small") or c.get("expected")):
-            continue
-        texts = [re.sub(r"\s*\[comment: [^\]]*\]", "", c[k]) for k in ("small", "expected") if c.get(k)]
-        if all(re.fullmatch(r"(~~[^~]*~~\s*)+", t) for t in texts):  # the whole case struck = removed by its authors
-            skipped["struck"] += 1
-            continue
-        no = ws[f"{L['no_col']}{r}"].value if L.get("no_col") else None
-        no = int(no) if isinstance(no, (int, float)) and float(no).is_integer() else None
-        c["id"] = f"G-{no}" if no is not None and f"G-{no}" not in seen else f"G-r{r}"
+    found, skipped_rows = team_rows(ws, L, rows)
+    out, seen = [], set()
+    for c in found:
+        c["id"] = f"G-{c['no']}" if c["no"] is not None and f"G-{c['no']}" not in seen else f"G-r{c['row']}"
         seen.add(c["id"])
-        c["row"] = r
-        c["expected"] = [x[2:] if x.startswith("- ") else x for x in c.get("expected", "").split("\n") if x.strip()]
+        c["expected"] = expected_lines(c.get("expected"))
         out.append(c)
+    skipped = {why: sum(1 for _, w in skipped_rows if w == why) for why in ("hidden", "struck")}
     return out, skipped
 
 

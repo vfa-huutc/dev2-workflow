@@ -145,6 +145,38 @@ def main():
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
         tc_xlsx.import_sheet(d / "work.xlsx", d / "work2.xlsx", "TC", "buy", tc_xlsx.DEFAULT_LAYOUT)
     assert [c["id"] for c in json.loads(out.getvalue())["cases"]] == ["TC-buy-0001", "TC-buy-0002", "TC-buy-0003", "TC-buy-0004"]
+
+    # struck text is removed text: struck runs dropped, fully struck and hidden rows left out; --rows picks one feature
+    from openpyxl.styles import Font
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+    tb = openpyxl.Workbook(); ws = tb.active; ws.title = "PHASE"
+    for r, (large, small, exp) in enumerate([("BATCH_A", "live", "- ok"), (None, "removed", "- gone"), (None, "hidden", "- old"),
+                                             (None, "partly", None), ("BATCH_B", "other feature", "- z")], 4):
+        if large:
+            ws[f"B{r}"] = large
+        ws[f"D{r}"] = small
+        if exp:
+            ws[f"H{r}"] = exp
+    ws["D5"].font = Font(strike=True); ws["H5"].font = Font(strike=True)
+    ws.row_dimensions[6].hidden = True
+    ws["H7"] = CellRichText(["- kept line\n- ", TextBlock(InlineFont(strike=True), "dropped line")])
+    tb.save(d / "phase.xlsx")
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        tc_xlsx.main(["import", str(d / "phase.xlsx"), str(d / "phase-work.xlsx"), "--sheet", "PHASE", "--feature", "a", "--rows", "4-7"])
+    got = json.loads(out.getvalue())["cases"]
+    assert [(c["id"], c["small"], c["large"]) for c in got] == [("TC-a-0001", "live", "BATCH_A"), ("TC-a-0002", "partly", "BATCH_A")], got
+    assert got[1]["expected"] == ["kept line"], got[1]
+    assert "1 hidden, 1 struck" in err.getvalue(), err.getvalue()
+    # the team strikes a case an earlier import gave an id: re-import reports it obsolete, so its test gets deleted
+    wk = openpyxl.load_workbook(d / "phase-work.xlsx", rich_text=True); wk["PHASE"]["D4"].font = Font(strike=True)
+    wk["PHASE"]["H4"].font = Font(strike=True); wk.save(d / "phase-work.xlsx")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        tc_xlsx.main(["import", str(d / "phase-work.xlsx"), str(d / "phase-work2.xlsx"), "--sheet", "PHASE", "--feature", "a", "--rows", "4-7"])
+    got = {c["id"]: c for c in json.loads(out.getvalue())["cases"]}
+    assert got["TC-a-0001"]["obsolete"] and not got["TC-a-0002"]["obsolete"], got
     print("ok")
 
 

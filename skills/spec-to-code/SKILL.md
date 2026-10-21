@@ -88,11 +88,15 @@ Done when both pass, apart from the noted failures.
 Affected cases = the plan's `S-` ids → their `tc` in `trace.json`, plus the applied stamp of this version's spec-diff or
 Q&A answers (conventions). Run them only when they were updated for this version (applied stamp present) and audited
 since: `audit.md` is newer than the stamped file and `status.json` shows the audit approved, or a later step (`test-run`,
-`done`). Otherwise list them as not run and suggest `/dev2-workflow:qa-flow <feature>`. The code side never edits test cases.
+`done`). An imported set (testcase-gen "Existing test cases") has no stamp: take the cases whose `trace` names the plan's
+`S-` ids, or the ones the dev picks, with the dev's OK. Otherwise list them as not run and suggest
+`/dev2-workflow:qa-flow <feature>`. The code side never edits test cases.
 Run `/dev2-workflow:test-run` as a **subset run** with those ids. Its checkpoints still apply: fresh DB, profile
 checkpoints, independent verifier, local report preview.
-Read an NG like a failing test: the code is wrong (fix it, back to step 4) or the case is wrong (report it; cases change
-only through testcase-gen and the audit).
+test-run is one pass and writes `fix-plan.md`. An `app / spec mismatch` row on changed behaviour is this change's bug: fix
+the code, go back to step 4, then run the subset again as the next round. `test script`, `evidence gap` and `environment`
+rows belong to the test side's next round; a case that is itself wrong is reported (cases change only through
+testcase-gen and the audit).
 Done when every affected case is OK, or NG / Pending / Not test with a reason for the hand-off.
 
 ## 6. Hand off

@@ -23,7 +23,7 @@ Show the dev the golden case count and the skipped rows (hidden, struck).
 
 ## run — after a prompt change
 1. Plugin revision: `git -C PLUGIN rev-parse --short HEAD`, plus `+dirty` when `git -C PLUGIN status --porcelain` lists
-   anything (no git → the version in `PLUGIN/.claude-plugin/plugin.json`).
+   anything (no git, i.e. a marketplace copy → its `gitCommitSha` in `~/.claude/plugins/installed_plugins.json`).
 2. `uv run PLUGIN/scripts/golden_compare.py prepare WS/golden/<case> WS/qa/_golden-<case> [--reference <config.testcase_reference>]`
 3. **Generate**: run `/dev2-workflow:testcase-gen _golden-<case>`, with `qa/_golden-<case>/reference.xlsx` as the reference
    when prepare wrote one. This is a measurement: whatever it would ask the dev, it takes the documented default and

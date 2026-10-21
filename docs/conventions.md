@@ -34,7 +34,7 @@ qa/<feature>/
   Testcase_<feature>.xlsx  cases.json
   audit.md
   spec-diff-<ver>.md
-  run-<yyyymmdd-hhmm>/           # pw-report.json, results.json, meta.json, report/
+  run-<yyyymmdd-hhmm>/           # pw-report*.json, results.json, meta.json, verdicts*.json, fix-plan.md, notes.md, report/
   code-review-<date>.md          # spec-to-code: the code-spec-reviewer's findings
 golden/<case>/                   # golden-check: inputs/ (frozen feature inputs), golden.json, case.json, history.jsonl
 qa/_golden-<case>/               # golden-check scratch feature, recreated every run
