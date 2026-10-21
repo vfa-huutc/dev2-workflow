@@ -3,7 +3,7 @@
 # ///
 """Content diff of two spec sheet dumps (spec_xlsx.py sheets/*.txt), robust to inserted/deleted rows.
 
-  uv run spec_diff.py <old_sheet.txt> <new_sheet.txt> [--json out.json]
+  uv run spec_diff.py <old_sheet.txt> <new_sheet.txt> [--json out.json] [--trace trace.json]
 
 Cells are compared by value in reading order, so a row inserted near the top does not mark everything below as changed.
 Output: changed / added / removed cells with old and new coordinates, plus moved = cells whose text is identical but whose
@@ -47,29 +47,50 @@ def diff(old, new):
                 if o and n:
                     out["changed"].append({"old_ref": o[0], "new_ref": n[0], "old": o[1], "new": n[1]})
                 elif n:
-                    out["added"].append({"new_ref": n[0], "new": n[1]})
+                    out["added"].append({"new_ref": n[0], "new": n[1], "anchor_old_ref": old[i2 - 1][0]})
                 else:
                     out["removed"].append({"old_ref": o[0], "old": o[1]})
         elif tag == "insert":
-            out["added"] += [{"new_ref": r, "new": v} for r, v in new[j1:j2]]
+            anchor = old[i1 - 1][0] if i1 else None  # the unchanged cell just before the insertion
+            out["added"] += [{"new_ref": r, "new": v, "anchor_old_ref": anchor} for r, v in new[j1:j2]]
         elif tag == "delete":
             out["removed"] += [{"old_ref": r, "old": v} for r, v in old[i1:i2]]
     return out
 
 
+def ranges(ref):
+    """'B46–C52, B334–C336' -> [(46, 52), (334, 336)]"""
+    out = []
+    for part in re.split(r"[,;]\s*", ref or ""):
+        rows = [int(x) for x in re.findall(r"[A-Z]+(\d+)", part)]
+        if rows:
+            out.append((min(rows), max(rows)))
+    return out
+
+
+def annotate(d, trace_items):
+    """Attach the spec item(s) whose ref ranges contain each change (old coordinates)."""
+    for c in d["changed"] + d["removed"] + d["added"]:
+        ref = c.get("old_ref") or c.get("anchor_old_ref")  # added cells belong with the cell just before them
+        r = row_of(ref) if ref else 0
+        c["items"] = [i["id"] for i in trace_items if any(a <= r <= b for a, b in ranges(i.get("ref")))]
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("old"); p.add_argument("new"); p.add_argument("--json")
+    p.add_argument("old"); p.add_argument("new"); p.add_argument("--json"); p.add_argument("--trace")
     a = p.parse_args(argv)
     d = diff(load(a.old), load(a.new))
+    if a.trace:
+        annotate(d, json.loads(Path(a.trace).read_text())["items"])
     if a.json:
         Path(a.json).write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
     for c in d["changed"]:
-        print(f"CHANGED {c['old_ref']} → {c['new_ref']}\n  - {c['old'][:200]}\n  + {c['new'][:200]}")
+        print(f"CHANGED {c['old_ref']} → {c['new_ref']} {c.get('items') or ''}\n  - {c['old'][:200]}\n  + {c['new'][:200]}")
     for c in d["added"]:
-        print(f"ADDED   {c['new_ref']}\n  + {c['new'][:200]}")
+        print(f"ADDED   {c['new_ref']} {c.get('items') or '(new item?)' if 'items' in c else ''}\n  + {c['new'][:200]}")
     for c in d["removed"]:
-        print(f"REMOVED {c['old_ref']}\n  - {c['old'][:200]}")
+        print(f"REMOVED {c['old_ref']} {c.get('items') or ''}\n  - {c['old'][:200]}")
     print(f"\n{len(d['changed'])} changed, {len(d['added'])} added, {len(d['removed'])} removed, "
           f"{d['moved']} unchanged cells moved (row shifts: {d['row_shift']})")
     if a.json:

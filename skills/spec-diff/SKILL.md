@@ -13,13 +13,13 @@ Input: feature slug, new spec file, and which sheet replaces which (e.g. `…_v1
    `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
    (non-Excel specs: read old and new side by side page by page instead of steps 2–3's script).
 2. **Content diff** of the old and new sheet dumps (robust to inserted/deleted rows — never diff by cell coordinate):
-   `uv run PLUGIN/scripts/spec_diff.py qa/<feature>/spec/dump/sheets/<old>.txt qa/<feature>/spec/dump-<ver>/sheets/<new>.txt --json qa/<feature>/spec/diff-<ver>.json`
+   `uv run PLUGIN/scripts/spec_diff.py qa/<feature>/spec/dump/sheets/<old>.txt qa/<feature>/spec/dump-<ver>/sheets/<new>.txt --json qa/<feature>/spec/diff-<ver>.json --trace qa/<feature>/trace.json`
+   Each change is annotated with the spec item(s) whose `ref` ranges contain it (old coordinates); `(new item?)` = outside every item.
    Read every CHANGED / ADDED / REMOVED cell in context (open the new sheet dump around it). Version notes the client added
    (e.g. `【v1.5】…` rows) explain intent — quote them.
    Compare the two sheets' `visuals` in `index.json`: new/changed shapes or images → ask for screenshots as in
    spec-analyze step 4.
-3. Map each change to spec items (`analysis.md` source refs, shifted by `row_shift`); content outside every existing item
-   → a new item `S-<sheetNo>-<next nn>` (keep the old sheetNo prefix so ids stay stable).
+3. Check the item annotation of each change in context; content outside every existing item → a new item `S-<sheetNo>-<next nn>` (keep the old sheetNo prefix so ids stay stable).
 4. Write `qa/<feature>/spec-diff-<ver>.md`: for each change — item id, before / after (quoted verbatim), meaning,
    impacted test cases (from `trace.json`), proposed action per case: `update expected` / `update data` / `new case (kind)`
    / `obsolete` / `none` (wording-only change), and new questions. Also list Q&A answers that this version settles.

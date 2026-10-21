@@ -16,6 +16,10 @@ def main():
     assert {x["new"] for x in d["added"]} == {"[v1.5] change note", "rule A2 (new)"}, d["added"]
     assert d["removed"] == [{"old_ref": "B6", "old": "obsolete rule"}], d["removed"]
     assert d["moved"] == 3  # remark_code, rule A, rule B only moved — not reported as changes
+    # items: S-1 covers rows 1–1 and 3–3 (two ranges), S-2 rows 4–5; the new row B6 maps back to old row 5
+    spec_diff.annotate(d, [{"id": "S-1", "ref": "A1–A1, B3–H3"}, {"id": "S-2", "ref": "B4–B5"}])
+    assert d["changed"][0]["items"] == ["S-1"] and d["removed"][0]["items"] == []
+    assert {x["new"]: x["items"] for x in d["added"]} == {"[v1.5] change note": ["S-1"], "rule A2 (new)": ["S-2"]}
     print("ok")
 
 
