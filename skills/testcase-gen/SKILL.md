@@ -23,7 +23,8 @@ touched; results go into the working copy. Then set `kind` on every case, `trace
 mark cases you cannot automate, and run coverage as information (an imported set may not cover every kind — list the
 gaps for the dev rather than inventing cases). Audit stays recommended; the dev may skip it for an imported set.
 A sheet holding several features (e.g. one sheet per phase) → `--rows <first>-<last>` for this feature's rows. Struck
-text is removed text: import drops struck runs and leaves out fully struck and hidden rows; report the counts it prints.
+text is removed text: import drops struck runs and leaves out fully struck rows. Hidden rows are imported and listed —
+a filter or collapsed group hides rows too — so ask the dev which of them are live and mark the rest obsolete.
 Then `status.json` → `{"step": "testcase-gen", "waiting_on": "testcase-audit", "imported": true}`.
 
 1. **Coverage rules (mandatory — `tc_xlsx.py coverage` enforces them).** For every spec item write:

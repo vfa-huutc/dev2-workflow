@@ -12,8 +12,9 @@ templates/Testcase_template.xlsx); a project with another template passes --layo
         existing hand-written test cases: copies the workbook (the original is never touched), gives every case row a
         stable id TC-<F>-NNNN in the layout's (hidden) id column — ids already there are kept on re-import — fills
         merged / blank large & medium items down, and prints cases.json. Results are then written to the working copy.
-        Struck text is removed text: struck runs are dropped, fully struck and hidden rows are left out (one that had an
-        id becomes obsolete). --rows limits it to one feature's rows of a sheet that holds several.
+        Struck text is removed text: struck runs are dropped and fully struck rows left out (one that had an id becomes
+        obsolete). Hidden rows are imported and listed: a filter or a collapsed group hides rows the same way.
+        --rows limits it to one feature's rows of a sheet that holds several.
   uv run tc_xlsx.py relabel <template.xlsx> <out.xlsx> --lang en[,ja,vi,ko] [--layout L]   (header language variant)
   uv run tc_xlsx.py layout                                               -> print the default layout JSON
   uv run tc_xlsx.py coverage <cases.json> [--na coverage.md] [--trace trace.json] -> spec item × kind matrix; exit 1 on gaps
@@ -206,8 +207,9 @@ def live_text(cell):
 
 def team_rows(ws, L, rows=None):
     """Case rows of a hand-written sheet (load it with rich_text=True, data_only=True). Merged cells and blank large /
-    medium items are carried down; hidden rows and rows whose small item and expected are entirely struck are left out.
-    Returns (cases, skipped): cases = [{"row", "no", <layout keys>: text}], skipped = [(row, "hidden" | "struck")]."""
+    medium items are carried down; rows whose small item and expected are entirely struck are left out. Hidden rows stay
+    (flagged `hidden`): Excel hides filtered-out and collapsed rows the same way, so hiding proves nothing.
+    Returns (cases, struck): cases = [{"row", "no", "hidden", <layout keys>: text}], struck = [row, ...]."""
     carry = {}
     for m in ws.merged_cells.ranges:  # a merged label belongs to every cell of its range
         top = ws.cell(m.min_row, m.min_col)
@@ -215,7 +217,7 @@ def team_rows(ws, L, rows=None):
             for c in range(m.min_col, m.max_col + 1):
                 carry[(r, c)] = top
     lo, hi = rows or (L["first_row"], ws.max_row)
-    cases, skipped, last = [], [], {}
+    cases, struck, last = [], [], {}
     for r in range(max(lo, L["first_row"]), min(hi, ws.max_row) + 1):
         c, had = {"row": r}, {}
         for k, col in L["cols"].items():
@@ -228,21 +230,19 @@ def team_rows(ws, L, rows=None):
                 c[k] = last[k]
         if not (had.get("small") or had.get("expected")):
             continue
-        if ws.row_dimensions[r].hidden:
-            skipped.append((r, "hidden"))
-            continue
         if not (c.get("small") or c.get("expected")):
-            skipped.append((r, "struck"))
+            struck.append(r)
             continue
+        c["hidden"] = bool(ws.row_dimensions[r].hidden)
         no = ws[f"{L['no_col']}{r}"].value if L.get("no_col") else None
         c["no"] = int(no) if isinstance(no, (int, float)) and float(no).is_integer() else None
         cases.append(c)
-    return cases, skipped
+    return cases, struck
 
 
 def import_sheet(src, out, sheet, feature, L, rows=None):
     texts = openpyxl.load_workbook(src, rich_text=True, data_only=True)[sheet]  # what the sheet shows
-    found, skipped = team_rows(texts, L, rows)
+    found, struck = team_rows(texts, L, rows)
     wb = openpyxl.load_workbook(src, rich_text=True)  # the working copy keeps formulas and formatting
     ws = wb[sheet]
     cols, idc = L["cols"], L["id_col"]
@@ -264,11 +264,11 @@ def import_sheet(src, out, sheet, feature, L, rows=None):
         if m:
             c["kind"], c["trace"] = m[1], ("OBSOLETE; " if c["obsolete"] else "") + m[2]
         cases.append(c)
-    # a row an earlier import gave an id and the team has since struck or hidden: obsolete, so its test is deleted
-    for r, why in skipped:
+    # a row an earlier import gave an id and the team has since struck: obsolete, so its test is deleted
+    for r in struck:
         tc = ws[f"{idc}{r}"].value
         if tc:
-            cases.append({**{k: "" for k in cols}, "expected": [], "id": tc, "trace": f"OBSOLETE; {why} in the team sheet",
+            cases.append({**{k: "" for k in cols}, "expected": [], "id": tc, "trace": "OBSOLETE; struck in the team sheet",
                           "obsolete": True})
     for rng in list(ws.merged_cells.ranges):  # merged large/medium labels: the value lives in the top-left cell only
         top = ws.cell(rng.min_row, rng.min_col).value
@@ -283,9 +283,12 @@ def import_sheet(src, out, sheet, feature, L, rows=None):
     ws.column_dimensions[idc].hidden = True
     wb.save(out)
     json.dump({"sheet": sheet, "cases": cases}, sys.stdout, ensure_ascii=False, indent=1)
-    counts = {why: sum(1 for _, w in skipped if w == why) for why in ("hidden", "struck")}
+    hidden = [f["row"] for f in found if f["hidden"]]
     print(f"\nimported {len(found)} cases -> {Path(out).resolve()} (ids in hidden column {idc}); "
-          f"left out: {counts['hidden']} hidden, {counts['struck']} struck rows", file=sys.stderr)
+          f"left out: {len(struck)} struck rows", file=sys.stderr)
+    if hidden:
+        print(f"imported {len(hidden)} hidden rows {hidden[:20]}{' …' if len(hidden) > 20 else ''}: a filter or collapsed "
+              "group may hide them — ask the dev which are live; a removed case is struck through", file=sys.stderr)
 
 
 def coverage(cases_path, na_path=None, trace_path=None):

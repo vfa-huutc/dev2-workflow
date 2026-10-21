@@ -11,7 +11,8 @@
 
 freeze   copies the feature's approved inputs (spec/, analysis.md, trace.json with tc cleared, qa.json, qa-answers-*.md,
          scope.md) to <case>/inputs/ and extracts the manual cases to <case>/golden.json (G-<No>), read like
-         `tc_xlsx.py import` reads a team sheet: labels carried down, struck runs dropped, hidden / struck rows left out.
+         `tc_xlsx.py import` reads a team sheet: labels carried down, struck runs dropped, struck rows left out, hidden
+         rows kept and counted (a filter hides rows the same way).
 prepare  recreates the scratch feature folder from <case>/inputs/ (outputs of the last run removed). With --reference,
          writes <scratch>/reference.xlsx = that workbook without the golden sheet (and the --reference-drop sheets given
          at freeze), so generation can't copy the answers.
@@ -38,15 +39,14 @@ OUTPUTS = ["cases.json", "coverage.md", "audit.md", "audit-*.md", "Testcase_*.xl
 def extract(xlsx, sheet, L, rows=None):
     """Manual cases of one sheet (or a row range of it), read like tc_xlsx import reads a team sheet."""
     ws = openpyxl.load_workbook(xlsx, rich_text=True, data_only=True)[sheet]
-    found, skipped_rows = team_rows(ws, L, rows)
+    found, struck = team_rows(ws, L, rows)
     out, seen = [], set()
     for c in found:
         c["id"] = f"G-{c['no']}" if c["no"] is not None and f"G-{c['no']}" not in seen else f"G-r{c['row']}"
         seen.add(c["id"])
         c["expected"] = expected_lines(c.get("expected"))
         out.append(c)
-    skipped = {why: sum(1 for _, w in skipped_rows if w == why) for why in ("hidden", "struck")}
-    return out, skipped
+    return out, {"struck": len(struck), "hidden_kept": sum(c["hidden"] for c in found)}
 
 
 def freeze(feature_dir, case_dir, golden, sheet, rows, L, reference_drop=()):

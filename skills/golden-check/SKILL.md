@@ -19,7 +19,8 @@ The generator must not see the answers. `prepare` removes the golden sheet from 
 workbook also holds a copy of it under another name (e.g. a `REF_…` example sheet made from it), name it with
 `--reference-drop`, or pick another feature.
 `uv run PLUGIN/scripts/golden_compare.py freeze WS/qa/<feature> WS/golden/<case> --golden <xlsx> --sheet "<sheet>" [--rows a-b] [--layout <config.testcase_layout>] [--reference-drop "<sheet>" …]`
-Show the dev the golden case count and the skipped rows (hidden, struck).
+Show the dev the golden case count, the struck rows left out, and any hidden rows kept: a filter or collapsed group
+hides rows too, so ask whether they are live cases; if not, strike them in a copy of the sheet and freeze from it.
 
 ## run — after a prompt change
 1. Plugin revision: `git -C PLUGIN rev-parse --short HEAD`, plus `+dirty` when `git -C PLUGIN status --porcelain` lists

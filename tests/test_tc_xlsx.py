@@ -166,9 +166,11 @@ def main():
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         tc_xlsx.main(["import", str(d / "phase.xlsx"), str(d / "phase-work.xlsx"), "--sheet", "PHASE", "--feature", "a", "--rows", "4-7"])
     got = json.loads(out.getvalue())["cases"]
-    assert [(c["id"], c["small"], c["large"]) for c in got] == [("TC-a-0001", "live", "BATCH_A"), ("TC-a-0002", "partly", "BATCH_A")], got
-    assert got[1]["expected"] == ["kept line"], got[1]
-    assert "1 hidden, 1 struck" in err.getvalue(), err.getvalue()
+    # a hidden row stays: a filter or a collapsed group hides rows the same way
+    assert [(c["id"], c["small"], c["large"]) for c in got] == [("TC-a-0001", "live", "BATCH_A"), ("TC-a-0002", "hidden", "BATCH_A"),
+                                                                ("TC-a-0003", "partly", "BATCH_A")], got
+    assert got[2]["expected"] == ["kept line"], got[2]
+    assert "1 struck rows" in err.getvalue() and "imported 1 hidden rows [6]" in err.getvalue(), err.getvalue()
     # the team strikes a case an earlier import gave an id: re-import reports it obsolete, so its test gets deleted
     wk = openpyxl.load_workbook(d / "phase-work.xlsx", rich_text=True); wk["PHASE"]["D4"].font = Font(strike=True)
     wk["PHASE"]["H4"].font = Font(strike=True); wk.save(d / "phase-work.xlsx")
@@ -176,7 +178,7 @@ def main():
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
         tc_xlsx.main(["import", str(d / "phase-work.xlsx"), str(d / "phase-work2.xlsx"), "--sheet", "PHASE", "--feature", "a", "--rows", "4-7"])
     got = {c["id"]: c for c in json.loads(out.getvalue())["cases"]}
-    assert got["TC-a-0001"]["obsolete"] and not got["TC-a-0002"]["obsolete"], got
+    assert got["TC-a-0001"]["obsolete"] and not got["TC-a-0002"]["obsolete"] and not got["TC-a-0003"]["obsolete"], got
     print("ok")
 
 

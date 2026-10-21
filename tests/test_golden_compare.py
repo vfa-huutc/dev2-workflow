@@ -44,7 +44,7 @@ def main():
         golden_compare.main(["freeze", str(feat), str(case), "--golden", str(d / "manual.xlsx"),
                              "--sheet", "Testcase_Batch_PHASE 0", "--rows", "4-7", "--reference-drop", "REF_BatchX"])
     g = json.loads((case / "golden.json").read_text())
-    assert [c["id"] for c in g["cases"]] == ["G-1", "G-2"] and g["skipped"] == {"hidden": 1, "struck": 1}, g
+    assert [c["id"] for c in g["cases"]] == ["G-1", "G-2", "G-3"] and g["skipped"] == {"struck": 1, "hidden_kept": 1}, g
     assert g["cases"][1]["large"] == "BATCH_X start" and g["cases"][1]["expected"] == ["Batch stops", "Log written"], g["cases"][1]
     assert not (case / "inputs/cases.json").exists() and not (case / "inputs/audit.md").exists()
     assert json.loads((case / "inputs/trace.json").read_text())["items"][0]["tc"] == []
@@ -60,14 +60,15 @@ def main():
     (scratch / "cases.json").write_text(json.dumps({"cases": [{"id": "TC-batch-x-0001"}, {"id": "TC-batch-x-0002"},
                                                               {"id": "TC-batch-x-0003", "obsolete": True}]}))
     (d / "m1.json").write_text('{"golden": [{"id": "G-1", "cases": ["TC-batch-x-0001"], "audit": null, "out_of_spec": null},'
-                               '{"id": "G-2", "cases": [], "audit": "Missing: process_flag=1 stops", "out_of_spec": null}]}')
+                               '{"id": "G-2", "cases": [], "audit": "Missing: process_flag=1 stops", "out_of_spec": null},'
+                               '{"id": "G-3", "cases": [], "audit": null, "out_of_spec": "old hidden draft"}]}')
     with contextlib.redirect_stdout(io.StringIO()):
         rc = golden_compare.main(["score", str(case), str(scratch), str(d / "m1.json"), "--plugin-rev", "abc"])
     s = json.loads((scratch / "score.json").read_text())
     assert rc == 0 and s["recall"] == 0.5 and s["audit_catch"] == 1.0 and s["extra"] == 1 and s["generated"] == 2, s
     # the next run catches less: flagged as a regression against the previous run
     (d / "m2.json").write_text('{"golden": [{"id": "G-1", "cases": ["TC-batch-x-0001"]}]}')
-    (d / "m3.json").write_text('{"golden": [{"id": "G-2", "cases": []}]}')  # split matchers: one file each
+    (d / "m3.json").write_text('{"golden": [{"id": "G-2", "cases": []}, {"id": "G-3", "cases": [], "out_of_spec": "draft"}]}')  # split matchers
     with contextlib.redirect_stdout(io.StringIO()):
         rc = golden_compare.main(["score", str(case), str(scratch), str(d / "m2.json"), str(d / "m3.json")])
     s = json.loads((scratch / "score.json").read_text())
