@@ -82,5 +82,6 @@ Expected column and commit them on their branch (do not commit unless the dev as
 Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
 local report `report/index.html` + preview URL, generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
 
-`status.json` → `{"step": "test-run", "run": "<run dir>", "waiting_on": "local report review", "preview": "<url>"}`.
+`status.json` → `{"step": "test-run", "run": "<run dir>", "waiting_on": "local report review", "preview": "<url>"}`;
+when the dev says the preview is fine → `"waiting_on": "reviewed"`.
 Next (after the dev's OK): `/dev2-workflow:report-deploy`.

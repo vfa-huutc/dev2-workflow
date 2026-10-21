@@ -40,7 +40,8 @@ Inputs: `qa/profile.md`, `analysis.md`, `qa.json` (answers + open questions), `q
    `uv run PLUGIN/scripts/tc_xlsx.py write qa/<feature>/cases.json qa/<feature>/Testcase_<feature>.xlsx --project "<config.project>"`
    (add `--template <config.testcase_template>` and `--layout <config.testcase_layout>` when set)
 5. Update `trace.json` (`tc` per item, `assumption_only` when every case of the item is an assumption).
-6. Optional: summarise user-level scenarios in the `User cases` sheet only if the dev asks.
+6. `status.json` → `{"step": "testcase-gen", "waiting_on": ""}`.
+7. Optional: summarise user-level scenarios in the `User cases` sheet only if the dev asks.
 
 Report: the coverage matrix (spec item × kind), assumption cases (with Q ids), n/a entries with reasons, checklist items
 not applicable (and why), then the **Outputs** block (conventions): Testcase Excel, `cases.json`, `coverage.md`,
