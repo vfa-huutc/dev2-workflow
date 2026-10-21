@@ -6,7 +6,8 @@ Reusable client patterns live in `$PLUGIN/profiles/<name>/`.
 `WS` = the project's **workspace**, a folder **outside every git repo** that holds dev2-workflow files for one project
 (config, profile, env, local stack, per-feature outputs, runs). The only thing written into a project repo is the
 Playwright test package `<config.tests.repo>/<config.tests.dir>/` (default `tests/e2e-playwright/`), committed with the code —
-see `docs/tests-in-repo.md` — except `/dev2-workflow:spec-to-code`, which changes application code on the dev's branch.
+see `docs/tests-in-repo.md` — except `/dev2-workflow:spec-to-code` (also run as qa-flow's code stage, `--code`), which
+changes application code on the dev's branch.
 Resolve WS: look up the current repo's absolute path in `~/.dev2-workflow/projects.json` (`{"<repo path>": "<WS path>"}`);
 no entry → run `/dev2-workflow:setup`. Default WS for a new project: `<parent of the repo>/dev2-workspace/<repo-name>/`
 (must not be inside a git work tree — check with `git -C <dir> rev-parse` — else ask the dev for a location).
@@ -130,7 +131,7 @@ against the spec line and the code and classifies it FIX / SKIP / ASK, leaving t
 
 Devs often have global rules or skills such as "after any code change run the full test suite / lint / build", "TDD first",
 "request a code review", or "verify before completion". They are written for **application code**, which only
-`/dev2-workflow:spec-to-code` changes — there they apply in full. Every other skill writes only WS files (outside git) and
+`/dev2-workflow:spec-to-code` changes (alone or as qa-flow `--code`) — there they apply in full. Every other skill writes only WS files (outside git) and
 `tests/e2e-playwright/`. So, for those:
 - for WS files (config, env, scripts, JSON, Excel, reports), run only the checks the current skill lists;
 - for `tests/e2e-playwright/`, the check is the skill's own Playwright run and its tooling check (tests-in-repo rule 3) —
@@ -138,6 +139,8 @@ Devs often have global rules or skills such as "after any code change run the fu
 - a rule that still clearly applies (it names this plugin, WS or `tests/e2e-playwright`, or the dev asks for it) → follow it;
 - unsure → ask the dev once per session ("your rule X asks for Y; skip it for dev2-workflow files?") and remember the answer
   for the session. Never skip a rule silently, and never skip this plugin's own checkpoints or independent reviews.
+- One exception, also in spec-to-code: a rule or skill that commits, pushes, opens or merges a PR on its own ("commit
+  after each change", "open a PR when done") does not run on the rule alone — ask the dev first (next section).
 A hook in the dev's settings runs whatever the skill says; if one slows every step (e.g. full tests on each edit), tell the
 dev once and suggest narrowing its matcher or adding the note below.
 
@@ -162,6 +165,10 @@ The scripts already print absolute paths — copy them from their output, never 
 
 ## Rules that never bend
 
+- **Never commit without the dev's permission.** No `git commit`, `git push`, PR creation or merge in any repo unless
+  the dev's latest message asks for it, for those changes. An OK given for an earlier commit, a dev rule or skill that
+  commits by itself, or the flow reaching a step that needs committed code is not permission: stop, list the
+  uncommitted files and ask. Every step leaves its repo changes uncommitted.
 - Never write into a project repo except `tests.dir` (`tests/e2e-playwright/`) — and application code in
   `/dev2-workflow:spec-to-code`, left uncommitted for the dev. Files the app regenerates at runtime (e.g. Nest `graphql.schema.ts`) are restored by the
   workspace start script; `git status` of every repo in `config.repos` must be identical before and after a run.

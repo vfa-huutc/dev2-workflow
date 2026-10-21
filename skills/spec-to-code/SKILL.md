@@ -9,7 +9,9 @@ argument-hint: [old-spec] [new-spec] <ticket-id> [module] [--qa [old-qa] new-qa]
 
 Read `PLUGIN/docs/conventions.md` first (PLUGIN = two directories above this skill's base directory). This is the one
 dev2-workflow skill that changes application code, so the dev's code-change rules (tests, lint, build, review) apply in
-full. The dev commits, pushes and opens the PR: the run ends with uncommitted changes and a PR description.
+full — except a rule that commits, pushes or opens a PR by itself: that waits for the dev's explicit ask (conventions
+"Never commit without the dev's permission"). The dev commits, pushes and opens the PR: the run ends with uncommitted
+changes and a PR description.
 
 Inputs from `$ARGUMENTS`, recognised by shape: spec workbooks (`.xlsx`, older first; only the new one when there is no
 old version), the ticket id, optionally a module hint, and optionally client QA workbooks after `--qa` (older first).
@@ -21,11 +23,22 @@ whose `qa/<feature>/spec/` holds an earlier version of this spec (ask when sever
 spec items (`S-` ids), test cases and Q&A. Without one, the run is code-only: no `S-` ids and no acceptance run, which the
 hand-off says.
 
+**Inside qa-flow** (`--code`): the inputs come from the feature instead of `$ARGUMENTS` — the spec workbooks in
+`qa/<feature>/spec/` (the version spec-diff processed, `status.json` `version`, and the one before it; on a first version
+only that spec), the ticket and module hint from `status.json` (`code`, `code_module`), and the feature's
+`qa-answers-*.md`. Start with `uv run PLUGIN/scripts/status.py set qa/<feature> spec-to-code "in progress"`; the hand-off
+(step 6) ends with `… spec-to-code commit`. Resuming an unfinished run: keep the working-tree changes, make the plan
+again, and count a change already in the tree as implemented once you have checked it against the plan. Step 5's subset
+run is the code's own check; qa-flow's full run for the report follows the commit.
+
 ## 1. Plan (plan mode)
 
 ### The diff
 - **WS with `qa/<feature>/spec-diff-<ver>.md` for this version** → use it: `spec/diff-<ver>.json` is the full change
   list, the md gives each change's spec item, meaning, pictures already read, and affected cases.
+- **WS, first version of the feature** (no earlier spec; spec-analyze wrote `analysis.md` from this one) → every spec
+  item in `trace.json` is a change: plan each from its sheet dump (`spec/dump/`) and `analysis.md`, and check what the
+  code already does.
 - **WS, no spec-diff for this version** → run `/dev2-workflow:spec-diff` first, so code and tests share one diff (`S-`
   ids, analysis and trace updates, new questions), then use it as above. If the dev declines, use the engine as below
   with `--json <temp dir>/diff.json --trace qa/<feature>/trace.json`, so changes still carry `S-` ids.
@@ -67,7 +80,8 @@ Done when every planned change is implemented and the planned modules' tests pas
 
 ## 3. Spec review (separate agent — mandatory, conventions)
 Dispatch the **code-spec-reviewer** agent (this plugin's `agents/code-spec-reviewer.md`, fresh context) with paths only:
-the spec dumps of the affected sheets (`spec/dump-<ver>/` when spec-diff wrote one for this version, else a dump of the new
+the spec dumps of the affected sheets (`spec/dump-<ver>/` when spec-diff wrote one for this version, `spec/dump/` on a
+first version, else a dump of the new
 workbook written with `spec_xlsx.py` to a temp directory), the diff command (`git diff $(git merge-base <base> HEAD)` plus
 untracked files), `qa/profile.md`, the answers in scope (`qa-answers-*.md`, plus a temp file listing the in-scope client
 QA items with their answers and classes when `--qa` was given), and the output path (`qa/<feature>/code-review-<date>.md`,
@@ -86,7 +100,8 @@ Done when both pass, apart from the noted failures.
 
 ## 5. Acceptance (WS only)
 Affected cases = the plan's `S-` ids → their `tc` in `trace.json`, plus the applied stamp of this version's spec-diff or
-Q&A answers (conventions). Run them only when they were updated for this version (applied stamp present) and audited
+Q&A answers (conventions). Run them only when they were updated for this version (applied stamp present; on a first
+version, generated from this spec) and audited
 since: `uv run PLUGIN/scripts/status.py next qa/<feature>` lists nothing in `facts.unapplied` or `facts.audit.partial`,
 and the status is the audit approved or a later step (`test-run`, `done`). An imported set (testcase-gen "Existing test cases") has no stamp: take the cases whose `trace` names the plan's
 `S-` ids, or the ones the dev picks, with the dev's OK. Otherwise list them as not run and suggest

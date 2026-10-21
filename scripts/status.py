@@ -5,6 +5,7 @@
 """Flow state of one feature: the only writer of status.json, per-run review/deploy state, and qa-flow's next step.
 
   uv run status.py set  <WS>/qa/<feature> <step> [<waiting_on>] [key=value …]
+  uv run status.py put  <WS>/qa/<feature> key=value …            keys only, the step stays (e.g. code=<ticket>)
   uv run status.py run  <run_dir> reviewed | deployed <url>
   uv run status.py next <WS>/qa/<feature>                     -> JSON {"next", "why", "facts"}
 
@@ -13,7 +14,9 @@ set   merges into status.json: checks step / waiting_on against STATES, keeps ev
       and [...] / {...} are stored as JSON, everything else as text (version=1.10 stays "1.10").
 run   records in <run>/state.json that the dev reviewed the local preview / the report was deployed, bound to the
       results it saw (sha256 of results.json): a re-collect (a re-run pass) needs a new review and deploy. When
-      status.json points at this run ("run"), the feature follows: reviewed -> test-run/reviewed, deployed -> done.
+      status.json points at this run ("run"), the feature follows: reviewed -> test-run/reviewed, deployed -> done
+      (and code mode ends).
+Code mode (qa-flow --code, status key "code" = the ticket): approved cases go to spec-to-code before the full run.
 next  reads status.json and the files, so it also sees what a step pointer cannot: answers in QA_<feature>.xlsx not
       processed yet (answer differs from the one recorded in qa.json; no answer recorded → only a question not Closed
       counts, so features from before answers were recorded are not re-processed), spec-diff / qa-answers files not applied,
@@ -32,6 +35,7 @@ STATES = {  # step -> the waiting_on values it may have
     "spec-diff": ("screenshots", "testcase-gen"),
     "testcase-gen": ("testcase-audit",),
     "testcase-audit": ("dev approval", "approved"),
+    "spec-to-code": ("in progress", "commit", "committed"),  # code mode only
     "test-run": ("local report review", "reviewed"),
     "done": ("",),
 }
@@ -49,14 +53,11 @@ def load(p):
 
 
 def save(p, data):
+    p.parent.mkdir(parents=True, exist_ok=True)  # qa-flow --code may record the ticket before the first step
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def set_status(feature, step, waiting="", pairs=()):
-    if waiting not in STATES.get(step, ()):
-        sys.exit(f"not a flow state: {step!r} / {waiting!r} — one of {json.dumps(STATES)}")
-    p = Path(feature) / "status.json"
-    st = load(p)
+def merge(st, pairs):
     for kv in pairs:
         k, _, v = kv.partition("=")
         if k in ("step", "waiting_on", "since", "history"):
@@ -68,6 +69,23 @@ def set_status(feature, step, waiting="", pairs=()):
             st[k] = json.loads(v) if v in ("true", "false", "null") or v[0] in "[{" else v
         except ValueError:
             st[k] = v
+
+
+def put(feature, pairs):
+    p = Path(feature) / "status.json"
+    st = load(p)
+    merge(st, pairs)
+    save(p, st)
+    print(json.dumps({k: v for k, v in st.items() if k != "history"}, ensure_ascii=False))
+    print(f"status:   {p.resolve()}")
+
+
+def set_status(feature, step, waiting="", pairs=()):
+    if waiting not in STATES.get(step, ()):
+        sys.exit(f"not a flow state: {step!r} / {waiting!r} — one of {json.dumps(STATES)}")
+    p = Path(feature) / "status.json"
+    st = load(p)
+    merge(st, pairs)
     t = now().isoformat(timespec="seconds")
     st.update(step=step, waiting_on=waiting, since=t)
     st["history"] = [*st.get("history", []), {"step": step, "waiting_on": waiting, "since": t}]
@@ -100,7 +118,7 @@ def run_mark(run, what, url=None):
     if what == "reviewed" and cur.get("step") == "test-run":
         set_status(feature, "test-run", "reviewed")
     elif what == "deployed":
-        set_status(feature, "done", "", [f"report_url={url}"])
+        set_status(feature, "done", "", [f"report_url={url}", "code=", "code_module="])  # the next cycle asks for --code again
 
 
 def first_line(p):
@@ -157,7 +175,7 @@ def facts(feature):
     full = [r for r in sorted(f.glob("run-*")) if (r / "results.json").exists() and not load(r / "results.json").get("only")]
     return {
         "status": {"step": st.get("step"), "waiting_on": st.get("waiting_on"), "since": since, "days": days,
-                   **{k: st[k] for k in ("imported", "run", "preview", "report_url", "notes") if k in st}},
+                   **{k: st[k] for k in ("code", "imported", "run", "preview", "report_url", "notes") if k in st}},
         "open_questions": [n for n, q in qa.items() if q.get("status", "Open") != "Closed"],
         "answers_new": new,
         "unapplied": [p.name for p in unapplied],
@@ -191,8 +209,14 @@ def route(x):
         return "testcase-audit", scope + ("; imported set: ask whether to audit" if s.get("imported") else "")
     if wait == "dev approval":
         return "audit-approval", "the dev approves the audit fixes"
+    if step == "testcase-audit" and s.get("code"):  # code mode: the app follows the approved cases before the run
+        return "spec-to-code", f"cases approved: implement the change (ticket {s['code']})"
+    if wait == "in progress":
+        return "spec-to-code", "spec-to-code did not finish: continue it"
+    if wait == "commit":
+        return "code-commit", "code handed off uncommitted: the dev commits it (or runs on the uncommitted tree)"
     r = x["run"]
-    if step == "testcase-audit" or not r:  # approved cases: a new full run
+    if step in ("testcase-audit", "spec-to-code") or not r:  # approved cases (and code): a new full run
         return "test-run", "approved cases, full run"
     if not r["verified"]:
         return "verifier", f"{r['run']}: OKs not checked by the expectation-verifier"
@@ -210,6 +234,8 @@ def main(argv=None):
         rest = a[3:]
         waiting = rest.pop(0) if rest and "=" not in rest[0] else ""
         set_status(a[1], a[2], waiting, rest)
+    elif len(a) >= 3 and a[0] == "put":
+        put(a[1], a[2:])
     elif len(a) in (3, 4) and a[0] == "run" and a[2] in ("reviewed", "deployed"):
         run_mark(a[1], a[2], a[3] if len(a) == 4 else None)
     elif len(a) == 2 and a[0] == "next":

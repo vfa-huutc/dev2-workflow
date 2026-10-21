@@ -45,7 +45,7 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 | Command | Step |
 |---|---|
 | `/dev2-workflow:setup` | **once per project**: inspects the repo, asks what code can't tell, generates config, `qa/profile.md`, auth/DB helpers, local DB, checklist |
-| `/dev2-workflow:qa-flow <feature>` | whole flow, stops at checkpoints, resumes from `qa/<feature>/status.json` |
+| `/dev2-workflow:qa-flow <feature>` | whole flow, stops at checkpoints, resumes from `qa/<feature>/status.json`; add `--code <ticket>` to implement the spec in the app too (spec → cases → audit → code → run → report) |
 | `/dev2-workflow:spec-analyze` | spec → `analysis.md`, `trace.json`; asks for screenshots of images/shapes |
 | `/dev2-workflow:qa-questions` | Q&A Excel for client/PM in the client's language(s); re-run to read answers |
 | `/dev2-workflow:testcase-gen` | test cases in the team Excel format (stable `TC-` ids) |
@@ -64,7 +64,8 @@ Each step also runs on its own; it names the step to run first when its input is
 - **client answers came back** (at any step): `qa-flow <feature>` notices them → `qa-questions` (Mode B) → `testcase-gen` → audit;
 - **fix test scripts from a run's fix plan**: `test-run` "Re-run pass" (same run folder, then re-publish);
 - **re-publish an existing run**: `report-deploy`;
-- **implement a spec change in the app**: `spec-to-code` (reuses the feature's spec-diff, then runs the affected cases).
+- **implement a spec change in the app**: `spec-to-code` (reuses the feature's spec-diff, then runs the affected cases);
+- **spec → test cases → audit → code → run → report in one command**: `qa-flow <feature> <new spec> --code <ticket>`.
 
 First run in a repo: `/dev2-workflow:setup`. Everything goes to a **workspace outside git** (default
 `<repo parent>/dev2-workspace/<repo-name>/`, mapped in `~/.dev2-workflow/projects.json`) — the project repo only gets the Playwright tests in `tests/e2e-playwright/` (plus your app changes from `spec-to-code`, left uncommitted), which you review and commit

@@ -102,6 +102,26 @@ def main():
     (run / "results.json").write_text(json.dumps({"verifier": {}, "cases": [{"id": "TC-buy-0001", "status": "NG"}]}))
     x = status.facts(f)
     assert status.route(x)[0] == "preview-review" and x["run"]["deployed"]["current"] is False
+    # code mode (qa-flow --code): approved cases -> spec-to-code -> commit -> full run; publishing ends it
+    c = f.parent / "code"
+    quiet(status.main, ["put", str(c), "code=1234"])  # recorded before the first step exists
+    assert nxt(c) == "spec-analyze"
+    quiet(status.main, ["set", str(c), "testcase-audit", "approved"])
+    nx, why = status.route(status.facts(c))
+    assert nx == "spec-to-code" and "1234" in why, why
+    assert json.loads((c / "status.json").read_text())["code"] == "1234"
+    quiet(status.main, ["set", str(c), "spec-to-code", "in progress"])
+    assert nxt(c) == "spec-to-code"
+    quiet(status.main, ["set", str(c), "spec-to-code", "commit"])
+    assert nxt(c) == "code-commit"
+    crun = c / "run-20261022-1200"; crun.mkdir()
+    (crun / "results.json").write_text(json.dumps({"verifier": {}, "cases": []}))
+    quiet(status.main, ["set", str(c), "spec-to-code", "committed"])
+    assert nxt(c) == "test-run"  # an older full run does not count: the code changed
+    quiet(status.main, ["set", str(c), "test-run", "local report review", f"run={crun.name}"])
+    quiet(status.main, ["run", str(crun), "reviewed"]); quiet(status.main, ["run", str(crun), "deployed", "https://c"])
+    st = json.loads((c / "status.json").read_text())
+    assert st["step"] == "done" and "code" not in st and nxt(c) == "done"
     # a run deployed before state.json existed: the old status (done + report_url, no run key) still counts
     old = f.parent / "old"; (old / "run-20261001-0900").mkdir(parents=True)
     (old / "run-20261001-0900" / "results.json").write_text(json.dumps({"verifier": {}, "cases": []}))
