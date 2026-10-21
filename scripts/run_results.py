@@ -145,7 +145,8 @@ def collect(run_dir, cases_path, meta_path=None):
 CSS = """
 :root{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#e5e5ea;--ok:#1a7f37;--ng:#cf222e;--fl:#9a6700;--nt:#6e6e73;--pd:#8250df;--link:#0969da}
 @media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--mut:#9a9a9f;--line:#2c2c2e;--link:#6cb6ff;--ok:#3fb950;--ng:#ff7b72;--fl:#d29922;--pd:#bc8cff}}
-a{color:var(--link)}.hint{color:var(--mut);font-size:12px;font-weight:400}
+a{color:var(--link)}body{overflow-wrap:anywhere}table#t td:first-child{white-space:nowrap;font:12px ui-monospace,Menlo,monospace}
+table#t td:nth-child(3){white-space:nowrap}table#t td:nth-child(2){min-width:240px;width:45%}.tcw{overflow-x:auto}details pre{overflow-wrap:anywhere}.hint{color:var(--mut);font-size:12px;font-weight:400}
 details.evd{margin:6px 0;padding:6px 10px}details.evd pre{max-height:420px}.evl{margin-top:8px}
 .tw{overflow:auto;max-height:420px}table.db{font:12px/1.4 ui-monospace,Menlo,monospace}table.db th{position:sticky;top:0;background:var(--bg)}
 body{background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,"Hiragino Sans",sans-serif;margin:0 auto;max-width:1100px;padding:16px}
@@ -158,6 +159,11 @@ pre{white-space:pre-wrap;background:rgba(127,127,127,.08);padding:8px;border-rad
 video,img{max-width:100%;max-height:600px;border:1px solid var(--line);border-radius:6px}.ev{display:flex;gap:12px;flex-wrap:wrap}
 input{padding:6px 8px;width:100%;max-width:320px;margin-bottom:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 """
+
+
+def short(s, n=140):
+    s = str(s or '')
+    return s if len(s) <= n else s[:n].rstrip() + '…'
 
 
 def esc(s):
@@ -218,7 +224,7 @@ def report(run_dir, trace_path=None):
     for c in cases:
         cls = c["status"].replace(" ", "")
         rows.append(f"<tr><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
-                    f"<td class='s {cls}'>{esc(c['status'])}</td><td>{esc(c.get('note'))}</td></tr>")
+                    f"<td class='s {cls}'>{esc(c['status'])}</td><td title='{esc(c.get('note'))}'>{esc(short(c.get('note')))}</td></tr>")
         exps = "".join(f"<li class='{'OK' if e['status'] == 'pass' else 'NG' if e['status'] == 'fail' else 'Nottest'}'>"
                        f"{esc(e['status'])}: {esc(e['text'])}</li>" for e in c["expectations"])
         details.append(f"<details id='{esc(c['id'])}'><summary><span class='s {cls}'>{esc(c['status'])}</span> "
@@ -244,8 +250,8 @@ def report(run_dir, trace_path=None):
     page = f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>{esc(res.get('feature', 'QA'))} report</title><style>{CSS}</style></head><body>
 <h1>{esc(res.get('feature', 'QA run'))}</h1><div class=meta>{esc(meta)}</div><div class=tiles>{tiles}</div>{cov}
-<h2>Cases</h2><input id=q placeholder="Filter id / status / text"><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Note</th></tr></thead>
-<tbody>{''.join(rows)}</tbody></table><h2>Details</h2>{''.join(details)}
+<h2>Cases</h2><input id=q placeholder="Filter id / status / text"><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Note</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table></div><h2>Details</h2>{''.join(details)}
 <script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows)r.hidden=!r.textContent.toLowerCase().includes(v)}}</script>
 </body></html>"""
     (run / "report").mkdir(exist_ok=True)
