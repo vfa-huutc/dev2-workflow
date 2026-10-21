@@ -71,6 +71,20 @@ def main():
     assert "<pre>a,b</pre>" in page and "connectSecApp://x" in page  # text/json evidence is inline, not a download
     import re as _re
     assert all(".zip" in a for a in _re.findall(r"<a href='[^']+' download>", page))  # only traces are downloads
+    # verifier verdicts are applied by script: unconfirmed and unchecked OKs become Pending
+    run2 = d / "run-2"; run2.mkdir()
+    (run2 / "results.json").write_text(json.dumps({"cases": [
+        {"id": "A", "status": "OK", "reason": "", "note": ""}, {"id": "B", "status": "OK", "reason": "", "note": ""},
+        {"id": "C", "status": "OK", "reason": "", "note": ""}, {"id": "D", "status": "NG", "reason": "", "note": "x"}]}))
+    (d / "v.json").write_text('here you go:\n{"cases":[{"id":"A","verdict":"confirmed","reason":"row shown"},'
+                              '{"id":"B","verdict":"unconfirmed","reason":"evidence not captured: TBL7"}]}\n2 checked')
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.verdicts(run2, d / "v.json")
+    got = {c["id"]: c for c in json.loads((run2 / "results.json").read_text())["cases"]}
+    assert got["A"]["status"] == "OK" and got["A"]["verified"] == "confirmed"
+    assert got["B"]["status"] == "Pending" and "TBL7" in got["B"]["reason"]
+    assert got["C"]["status"] == "Pending" and got["C"]["reason"] == "verifier: not checked"
+    assert got["D"]["status"] == "NG"
     print("ok")
 
 

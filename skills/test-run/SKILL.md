@@ -64,9 +64,12 @@ it pass. List every script fix in `$RUN/notes.md`. A real app/spec mismatch stay
   (ask the dev which round: 1 = first result block, 2 = second, 3 = 2ND TEST).
 - `uv run PLUGIN/scripts/run_results.py collect $RUN qa/<feature>/cases.json --meta $RUN/meta.json`
 
-## 7. Expectation verifier
-Dispatch the **expectation-verifier** agent with `$RUN/results.json` and `$RUN/report/evidence/`. For each case it marks
-`unconfirmed`, set `status: "Pending"` and `reason` to its explanation in `results.json`. Only verified cases stay OK.
+## 7. Expectation verifier (separate agent — mandatory, see conventions)
+Dispatch the **expectation-verifier** agent (fresh context) with **paths only**: `$RUN/results.json`,
+`$RUN/report/evidence/`, `qa/<feature>/cases.json`, plus what each evidence file is (table names, time zone). Do not tell
+it which cases you think pass. Save its JSON reply to `$RUN/verdicts.json`, then apply it by script:
+`uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts.json` — unconfirmed or unchecked OKs become `Pending`.
+Fix every "evidence not captured" gap in the specs (attach what was missing) and re-run before reporting.
 
 Stop the app processes you started. Compare `git status --short` of every repo with the start: the only allowed difference
 is under `tests/e2e-playwright/`. Anything else → report it and restore only files the app regenerated (never the dev's own changes).

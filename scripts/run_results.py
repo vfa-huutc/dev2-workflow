@@ -5,6 +5,7 @@
 
   uv run run_results.py collect <run_dir> <cases.json> [--meta meta.json]
   uv run run_results.py report  <run_dir> [--trace trace.json]
+  uv run run_results.py verdicts <run_dir> <verdicts.json>   # apply the expectation-verifier agent's output
 
 collect reads <run_dir>/pw-report.json, copies evidence to <run_dir>/report/evidence/<TC id>/,
 writes <run_dir>/results.json. Status rules:
@@ -142,6 +143,37 @@ def collect(run_dir, cases_path, meta_path=None):
     print(f"evidence: {ev_root.resolve()}/<TC id>/")
 
 
+def verdicts(run_dir, verdicts_path):
+    """Apply {"cases":[{"id","verdict","reason"}]} from the expectation-verifier agent: unconfirmed OK/Flaky -> Pending.
+    Deterministic on purpose — the session that ran the tests never edits verdicts by hand."""
+    run = Path(run_dir)
+    res = json.loads((run / "results.json").read_text())
+    text = Path(verdicts_path).read_text()
+    data = json.loads(text[text.index("{"): text.rindex("}") + 1])  # tolerate prose around the JSON
+    by_id = {v["id"]: v for v in data["cases"]}
+    checked = changed = 0
+    missing = []
+    for c in res["cases"]:
+        if c["status"] not in ("OK", "Flaky"):
+            continue
+        v = by_id.get(c["id"])
+        if v is None:
+            missing.append(c["id"]); continue
+        checked += 1
+        c["verified"] = v["verdict"]
+        if v["verdict"] != "confirmed":
+            c["status"], c["reason"] = "Pending", f"verifier: {v.get('reason', '')}"
+            c["note"] = c["reason"][:300]
+            changed += 1
+    for c in res["cases"]:  # an OK the verifier never looked at is not trusted either
+        if c["id"] in missing:
+            c["status"], c["reason"], c["note"] = "Pending", "verifier: not checked", "verifier: not checked"
+    res["verifier"] = {"checked": checked, "pending": changed + len(missing), "file": str(Path(verdicts_path).resolve())}
+    (run / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
+    print(json.dumps({"checked": checked, "to_pending": changed, "not_checked": missing}))
+    print(f"results:  {(run / 'results.json').resolve()}")
+
+
 CSS = """
 :root{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#e5e5ea;--ok:#1a7f37;--ng:#cf222e;--fl:#9a6700;--nt:#6e6e73;--pd:#8250df;--link:#0969da}
 @media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--mut:#9a9a9f;--line:#2c2c2e;--link:#6cb6ff;--ok:#3fb950;--ng:#ff7b72;--fl:#d29922;--pd:#bc8cff}}
@@ -264,8 +296,14 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("collect"); c.add_argument("run_dir"); c.add_argument("cases"); c.add_argument("--meta")
     r = sub.add_parser("report"); r.add_argument("run_dir"); r.add_argument("--trace")
+    v = sub.add_parser("verdicts"); v.add_argument("run_dir"); v.add_argument("verdicts")
     a = p.parse_args(argv)
-    collect(a.run_dir, a.cases, a.meta) if a.cmd == "collect" else report(a.run_dir, a.trace)
+    if a.cmd == "collect":
+        collect(a.run_dir, a.cases, a.meta)
+    elif a.cmd == "report":
+        report(a.run_dir, a.trace)
+    else:
+        verdicts(a.run_dir, a.verdicts)
 
 
 if __name__ == "__main__":

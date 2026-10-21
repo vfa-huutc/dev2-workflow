@@ -79,6 +79,17 @@ qa/<feature>/
   `--template` / `--layout` to every `tc_xlsx.py` call. Header language variant: `tc_xlsx.py relabel … --lang en`.
 - Q&A: `qa_xlsx.py write … --lang <config.language.docs joined by ,>`.
 
+## Independent reviews run in separate agents (mandatory)
+
+Every audit/review step runs in its **own agent with a fresh context** — never inline in the session that produced the
+work (that session's context is heavy and biased toward what it just wrote):
+- test case audit → `testcase-auditor` agent (`/dev2-workflow:testcase-audit`);
+- evidence check of automated results → `expectation-verifier` agent (`/dev2-workflow:test-run` step 7).
+Rules: dispatch with **file paths only** (spec dumps, cases, evidence folders) — no summaries, opinions or expected
+answers from the main session; save the agent's output to a file (`audit.md`, `<run>/verdicts.json`); apply it with a
+script (`run_results.py verdicts`) or as listed fixes the dev approves — never re-judge or hand-edit the verdicts.
+If the agent cannot be dispatched (no agent tool / it fails), stop and tell the dev; do not review inline instead.
+
 ## Reporting outputs
 
 Every step ends its reply with an **Outputs** block listing the absolute path of every file or folder it created or
