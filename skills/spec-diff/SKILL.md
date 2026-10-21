@@ -10,7 +10,9 @@ Read `PLUGIN/docs/conventions.md` and `qa/profile.md` first. Resolve WS (convent
 Input: feature slug, new spec file, and which sheet replaces which (e.g. `…_v1.4` → `…_v1.5`; ask if unclear).
 
 1. Copy the new file into `qa/<feature>/spec/` and dump it:
-   `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
+   `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>` (+ `--hints` when
+   `config.spec_hints` is set, here and in step 2 — conventions "Spec hints"; a cell that only turned grey or white is
+   tagged `[white text only]` or shows the new ` [fill grey …]` marker: check it against profile "Spec reading")
    (non-Excel specs: read old and new side by side page by page instead of steps 2–3's script).
 2. **Content diff** with `spec_diff.py` (engine by Long: rows aligned by content, strikethrough-, comment-, shape- and
    picture-aware; never diff by cell coordinate):
@@ -32,5 +34,6 @@ Input: feature slug, new spec file, and which sheet replaces which (e.g. `…_v1
    version. Keep every id. Do **not** edit `cases.json`; `/dev2-workflow:testcase-gen` applies the actions (it reads
    `spec-diff-*.md` not yet applied and marks the file `applied` at the end).
 6. New questions → append to `qa.json` and run the `/dev2-workflow:qa-questions` write step.
-7. `status.json` → `{"step": "spec-diff", "version": "<ver>", "waiting_on": "testcase-gen"}`; print the **Outputs** block
+7. `status.json` → `{"step": "spec-diff", "version": "<ver>", "waiting_on": "testcase-gen"}` (`"screenshots"` while
+   step 2's screenshots are missing — list them and stop); print the **Outputs** block
    (conventions): `spec-diff-<ver>.md`, `spec/diff-<ver>.json`, `spec/dump-<ver>/`, updated `analysis.md`, `trace.json`.

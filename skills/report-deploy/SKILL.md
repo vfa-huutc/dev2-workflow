@@ -7,7 +7,8 @@ description: Build the HTML report for a test run, write results back into the t
 
 Read `PLUGIN/docs/conventions.md` first. Input: the run dir (default: latest `qa/<feature>/run-*`).
 
-0. Precondition: status.json `step: test-run`, `waiting_on: reviewed` (the dev looked at the local preview). If not, build/serve
+0. A subset run (`only` in its `results.json`) is never deployed or written to the Excel: tell the dev and stop.
+   Precondition: status.json `step: test-run`, `waiting_on: reviewed` (the dev looked at the local preview). If not, build/serve
    the preview as in test-run step 8 and stop. Deploying publishes the report: confirm with the dev in this conversation.
 1. Rebuild the report (results may have changed since the preview): `uv run PLUGIN/scripts/run_results.py report <run> --trace qa/<feature>/trace.json`
 2. Results → Excel (round from `<run>/meta.json`):

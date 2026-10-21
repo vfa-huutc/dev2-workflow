@@ -31,6 +31,9 @@ rule slowed setup down.
 ## 2. Items to decide (from the code first; ask only the unanswerable ones)
 - Project display name (Cover sheet), and which repos are FE / BE.
 - **Client language** and the languages of client-facing files (Q&A, test case headers), e.g. `ja` + `en`, `en`, `vi`.
+- **Spec deletion marks** beyond strikethrough (`spec_hints`): run `uv run PLUGIN/scripts/spec_diff.py <a client spec> --hints
+  grey-fill,white-text` and ask the dev what the grey / white items it lists mean (removed, not required, or only
+  styling). A meaning → set the hints and write it, with where it applies, in `qa/profile.md` "Spec reading"; only styling → `[]`.
 - **Local DB source**: a dev dump (where from, e.g. a cloud backup; format `.bak` / `.sql(.gz)` / `pg_dump`; max age, default 7 days)
   or **migrate** (the command that builds the schema + base seed from scratch).
 - **Batches** (if the project has them): the command to run one batch locally, input/output folders, log location.
@@ -42,7 +45,9 @@ rule slowed setup down.
 - Test case Excel template: plugin default (`templates/Testcase_template.xlsx`, VFA team layout) or the client's/project's
   own file. Own file → inspect it and write `qa/testcase-layout.json` (shape: `uv run PLUGIN/scripts/tc_xlsx.py layout`):
   template sheet, header/first row, column per field, id + trace columns (pick unused columns and hide them), result
-  columns per round, and the status words the sheet uses. If it has a good filled example sheet, set it as `testcase_reference`.
+  columns per round, and the status words the sheet uses. If it has a good filled example sheet, set it as `testcase_reference`:
+  a copy cut down to two or three example sheets of different features, without environment sheets (URLs, accounts,
+  PINs), so generation learns the wording without copying old cases of the feature it writes.
   Default template + non-Japanese client → `tc_xlsx.py relabel PLUGIN/templates/Testcase_template.xlsx qa/Testcase_template.xlsx --lang <docs>`
   and set `testcase_template` to the result.
 
@@ -73,7 +78,7 @@ rule slowed setup down.
 - Cloud services the app calls (S3, SES, Secrets Manager, queues…): run them in LocalStack (pinned image) and point the SDK at it
   via `AWS_ENDPOINT_URL*` env (no code change); seed buckets/identities/secrets in a `WS/qa/db/*-init` script.
 - `dev2-workflow.config.json` — start from `PLUGIN/templates/project/dev2-workflow.config.json` (a known profile's own config if it has one):
-  `project, profile, language{client, docs}, repos, start_apps{<name>{repo, env, cmd, port, health, restore[], clock, node}},
+  `project, profile, language{client, docs}, spec_hints, repos, start_apps{<name>{repo, env, cmd, port, health, restore[], clock, node}},
   app_url, health_urls, browser{device, viewport, user_agent, locale, timezone}, db{type, source, compose, container, name,
   restore | migrate, app_env, config_module, node, dump_hint, max_age_days}, tests{repo, dir}, testcase_template, testcase_layout, testcase_reference, batch{run, input_dir, output_dir, logs} | null,
   cloudflare{account_id, pages_project}, profile_settings{}`.
@@ -136,7 +141,7 @@ rule slowed setup down.
   `PLUGIN/profiles/<name>/env.example` to `tests/e2e-playwright/.env.example` (and `WS/qa/e2e.env`). Otherwise write `helpers/auth.ts` from what step 1
   found (reuse the existing e2e helper logic) — one function that returns a logged-in page or the auth params tests need.
 - `qa/profile.md` — known profile → copy its `profile.md` (and its `Testcase_reference.xlsx` → `qa/` if present); otherwise
-  write one with the same sections: Auth, Extra checkpoints, Native bridge (or "none"), Error conventions, Test case style,
+  write one with the same sections: Spec reading (deletion/change marks beyond strikethrough), Auth, Extra checkpoints, Native bridge (or "none"), Error conventions, Test case style,
   Q&A language rules, Data (main tables, seed approach), Reset hooks (state outside the DB a test must clear, with the
   command — e.g. `docker exec qa-<slug>-redis redis-cli FLUSHDB` for rate limits), Things that cannot be automated.
 - `qa/common-cases.md` — known profile → its checklist; otherwise `PLUGIN/templates/project/common-cases.md` filled from

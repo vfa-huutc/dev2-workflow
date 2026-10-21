@@ -8,6 +8,10 @@
       "en"
     ]
   },
+  "spec_hints": [
+    "grey-fill",
+    "white-text"
+  ],
   "repos": {
     "fe": "/abs/path/to/RoboAdvisor",
     "be": "/abs/path/to/PublicService_BE"

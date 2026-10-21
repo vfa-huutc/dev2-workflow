@@ -12,7 +12,8 @@ inside WS. No workspace → tell the dev to run `/dev2-workflow:setup` first and
 
 1. **Set up** `qa/<feature>/spec/`, copy the spec there. Read `qa/profile.md` (project conventions).
 2. **Dump / read the spec** by source:
-   - Excel: `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<file> qa/<feature>/spec/dump`
+   - Excel: `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<file> qa/<feature>/spec/dump` (+ `--hints` when
+     `config.spec_hints` is set, here and on every `spec_diff.py` call — conventions "Spec hints")
      The dump keeps `~~struck~~` (removed) text and ` [comment: …]` (conventions), and extracts embedded pictures to
      `spec/dump/images/` — read them directly. To see what the client deleted in a sheet:
      `uv run PLUGIN/scripts/spec_diff.py qa/<feature>/spec/<file>` (lists struck text only); what the latest version

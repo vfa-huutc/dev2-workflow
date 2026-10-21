@@ -9,6 +9,10 @@ Read `PLUGIN/docs/conventions.md` and the project's `qa/profile.md` first (proje
 native bridge, data). Resolve WS (conventions); every path below is inside WS. No workspace → run `/dev2-workflow:setup` first and stop.
 Record `git status --short` of every repo in `config.repos` before starting; check it is unchanged at the end (step 7).
 Needs an approved `qa/<feature>/cases.json` (audit checkpoint passed). `RUN` = absolute path `qa/<feature>/run-<yyyymmdd-hhmm>`.
+**Subset run** (optional input: case ids, e.g. the cases in an applied stamp, or those a code change affects): steps 4–7
+cover only those cases, step 5 adds `-g "<id>|<id>…"`, collect gets `--only`, and `status.json` stays as it is (the
+feature's full run is still to come). The run tests the checkouts named in `config.start_apps` — when the code to verify
+is in another checkout or worktree, say so and stop.
 
 ## 1. Checkpoint 3 — fresh local DB (every run)
 Stop the project's running apps first (a DB recreated under a running app breaks its connection pool); step 2 starts them.
@@ -73,13 +77,19 @@ it pass. List every script fix in `$RUN/notes.md`. A real app/spec mismatch stay
 ## 6. Collect
 - Write `$RUN/meta.json`: `{"feature", "round", "dump_date": BACKUP_FINISH_DATE, "commits": {"FE": git short sha, "BE": …}, "run": "<run dir name>"}`
   (ask the dev which round: 1 = first result block, 2 = second, … as `testcase_layout.rounds` lists them).
-- `uv run PLUGIN/scripts/run_results.py collect $RUN qa/<feature>/cases.json --meta $RUN/meta.json`
+  A repo with uncommitted changes outside `tests.dir` (`git -C <repo> status --porcelain -- . ':(exclude)<tests.dir>'`)
+  gets `<sha>+dirty-<8 chars of: git -C <repo> diff HEAD -- . ':(exclude)<tests.dir>' | shasum>`, so the report never
+  names a commit that is not what ran.
+- `uv run PLUGIN/scripts/run_results.py collect $RUN qa/<feature>/cases.json --meta $RUN/meta.json` (subset run: `--only <ids joined by ,>`)
 
 ## 7. Expectation verifier (separate agent — mandatory, see conventions)
 Dispatch the **expectation-verifier** agent (fresh context) with **paths only**: `$RUN/results.json`,
 `$RUN/report/evidence/`, `qa/<feature>/cases.json`, plus what each evidence file is (table names, time zone). Do not tell
 it which cases you think pass. Give it the output path `$RUN/verdicts.json` (it writes the file itself), then apply it by script:
 `uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts.json` — unconfirmed or unchecked OKs become `Pending`.
+More than 25 OK/Flaky cases → one verifier per group of about 25 (cases of one spec item together), all dispatched in one
+message, each with its case ids and its own output `$RUN/verdicts-<n>.json`; apply them together:
+`uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts-*.json`.
 Fix every "evidence not captured" gap in the specs (attach what was missing) and re-run before reporting.
 
 Stop the app processes you started. Compare `git status --short` of every repo with the start: the only allowed difference
@@ -99,6 +109,6 @@ Expected column and commit them on their branch (do not commit unless the dev as
 Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
 local report `report/index.html` + preview URL, generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
 
-`status.json` → `{"step": "test-run", "run": "<run dir>", "waiting_on": "local report review", "preview": "<url>"}`;
+Full runs only (a subset run leaves it as it was): `status.json` → `{"step": "test-run", "run": "<run dir>", "waiting_on": "local report review", "preview": "<url>"}`;
 when the dev says the preview is fine → `"waiting_on": "reviewed"`.
 Next (after the dev's OK): `/dev2-workflow:report-deploy`.

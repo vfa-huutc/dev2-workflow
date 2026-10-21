@@ -6,7 +6,7 @@ Reusable client patterns live in `$PLUGIN/profiles/<name>/`.
 `WS` = the project's **workspace**, a folder **outside every git repo** that holds dev2-workflow files for one project
 (config, profile, env, local stack, per-feature outputs, runs). The only thing written into a project repo is the
 Playwright test package `<config.tests.repo>/<config.tests.dir>/` (default `tests/e2e-playwright/`), committed with the code —
-see `docs/tests-in-repo.md`.
+see `docs/tests-in-repo.md` — except `/dev2-workflow:spec-to-code`, which changes application code on the dev's branch.
 Resolve WS: look up the current repo's absolute path in `~/.dev2-workflow/projects.json` (`{"<repo path>": "<WS path>"}`);
 no entry → run `/dev2-workflow:setup`. Default WS for a new project: `<parent of the repo>/dev2-workspace/<repo-name>/`
 (must not be inside a git work tree — check with `git -C <dir> rev-parse` — else ask the dev for a location).
@@ -35,6 +35,9 @@ qa/<feature>/
   audit.md
   spec-diff-<ver>.md
   run-<yyyymmdd-hhmm>/           # pw-report.json, results.json, meta.json, report/
+  code-review-<date>.md          # spec-to-code: the code-spec-reviewer's findings
+golden/<case>/                   # golden-check: inputs/ (frozen feature inputs), golden.json, case.json, history.jsonl
+qa/_golden-<case>/               # golden-check scratch feature, recreated every run
 ```
 
 `<feature>` is a short kebab-case slug (e.g. `additional-buy`).
@@ -56,6 +59,15 @@ qa/<feature>/
 - `qa.json` → `qa_xlsx.py write` → `QA_<feature>.xlsx` (shape in `qa_xlsx.py` docstring; `question` is `{lang: text}`).
 - `trace.json`: `{"items": [{"id": "S-06-03", "title": "...", "sheet": "...", "ref": "B12:H30", "qa": ["Q-002"], "tc": ["TC-…"], "assumption_only": false}]}`
 - `results.json`: produced by `run_results.py collect`; statuses `OK | NG | Flaky | Pending | Not test`.
+- `qa-answers-<date>.md` (qa-questions Mode B): one entry per processed answer: `Q-nnn`, spec items, the answer verbatim,
+  `class` (`decided` = a decision to build and test · `pending` = no decision yet · `dropped` = item removed or current
+  behaviour kept · `conflict` = contradicts the spec text, both quoted, a human settles it), `vs assumption`
+  (`confirms | contradicts | partial`), and per impacted case an action (`update expected` / `update data` /
+  `new case (kind)` / `obsolete` / `none`). One file serves the test side (testcase-gen applies the actions) and anyone
+  changing code from the same answers (the classes and Q ids).
+- Applied stamp: once testcase-gen applies a `spec-diff-<ver>.md` or `qa-answers-<date>.md`, the file starts with
+  `Status: applied <date> — cases: TC-…, TC-…` (every case added, changed or made obsolete). That list scopes a partial
+  audit and a subset test run.
 
 ## Language and style
 
@@ -68,6 +80,12 @@ qa/<feature>/
 - Change markers in dumps are **hints**, not proof: ` [red]` (red text — clients often mark new/changed parts 変更箇所 in red),
   ` [fill FFFF00]` (yellow highlight — change or emphasis), ` (merged D59:E65)` (a label that applies to every row of the
   range, e.g. a step-matrix heading). Version tags (`[v1.5]`, `【v1.5】`) mark rows changed in that version.
+- **Spec hints** (`config.spec_hints`, opt-in per client): some clients mark removed or not-required items with a grey
+  cell fill or white text instead of strikethrough. When set, every `spec_xlsx.py` / `spec_diff.py` call on a client spec
+  adds `--hints <spec_hints joined by ,>`, and the dumps show ` [fill grey RRGGBB]` and `<white>…</white>`. The same greys
+  also style headings, so read each one with `qa/profile.md` "Spec reading", which says what they mean for this client.
+  A marked item is handled like struck text unless the profile says otherwise: no case, `n/a` in `coverage.md` with the
+  reason, no question. A cell that turns grey in a new version is a requirement dropped (`obsolete` for its cases).
 - On-screen text, messages and error codes are always copied **verbatim from the spec**, in the spec's language — never translated.
 - Test case wording follows `qa/profile.md` "Test case style" and, when set, the example sheets in `config.testcase_reference`.
   Numbering (process/step ids) and error codes come from the spec.
@@ -84,17 +102,22 @@ qa/<feature>/
 Every audit/review step runs in its **own agent with a fresh context** — never inline in the session that produced the
 work (that session's context is heavy and biased toward what it just wrote):
 - test case audit → `testcase-auditor` agent (`/dev2-workflow:testcase-audit`);
-- evidence check of automated results → `expectation-verifier` agent (`/dev2-workflow:test-run` step 7).
+- evidence check of automated results → `expectation-verifier` agent (`/dev2-workflow:test-run` step 7);
+- spec conformance of a code change → `code-spec-reviewer` agent (`/dev2-workflow:spec-to-code` step 3);
+- golden set matching → `golden-matcher` agent (`/dev2-workflow:golden-check`).
 Rules: dispatch with **file paths only** (spec dumps, cases, evidence folders) — no summaries, opinions or expected
 answers from the main session; save the agent's output to a file (`audit.md`, `<run>/verdicts.json`); apply it with a
 script (`run_results.py verdicts`) or as listed fixes the dev approves — never re-judge or hand-edit the verdicts.
 If the agent cannot be dispatched (no agent tool / it fails), stop and tell the dev; do not review inline instead.
+One exception to "never re-judge": `code-spec-reviewer` findings are suggestions about code. spec-to-code checks each
+against the spec line and the code and classifies it FIX / SKIP / ASK, leaving the report file as written.
 
 ## User rules written for code changes
 
 Devs often have global rules or skills such as "after any code change run the full test suite / lint / build", "TDD first",
-"request a code review", or "verify before completion". They are written for **application code**. dev2-workflow never
-changes application code: it writes only WS files (outside git) and `tests/e2e-playwright/`. So:
+"request a code review", or "verify before completion". They are written for **application code**, which only
+`/dev2-workflow:spec-to-code` changes — there they apply in full. Every other skill writes only WS files (outside git) and
+`tests/e2e-playwright/`. So, for those:
 - for WS files (config, env, scripts, JSON, Excel, reports), run only the checks the current skill lists;
 - for `tests/e2e-playwright/`, the check is the skill's own Playwright run and its tooling check (tests-in-repo rule 3) —
   not the app's unit/e2e suite, lint or build;
@@ -125,7 +148,8 @@ The scripts already print absolute paths — copy them from their output, never 
 
 ## Rules that never bend
 
-- Never write into a project repo except `tests.dir` (`tests/e2e-playwright/`). Files the app regenerates at runtime (e.g. Nest `graphql.schema.ts`) are restored by the
+- Never write into a project repo except `tests.dir` (`tests/e2e-playwright/`) — and application code in
+  `/dev2-workflow:spec-to-code`, left uncommitted for the dev. Files the app regenerates at runtime (e.g. Nest `graphql.schema.ts`) are restored by the
   workspace start script; `git status` of every repo in `config.repos` must be identical before and after a run.
 - Local env must define **every** key of the project's real `.env*` files (unknown ones neutralised), disable notification
   channels, and route any internet HTTP to a dead proxy (`HTTP(S)_PROXY=http://127.0.0.1:9`, `NO_PROXY` = local hosts).

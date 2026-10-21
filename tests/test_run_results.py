@@ -100,6 +100,24 @@ def main():
     assert got["B"]["status"] == "Pending" and "TBL7" in got["B"]["reason"]
     assert got["C"]["status"] == "Pending" and got["C"]["reason"] == "verifier: not checked"
     assert got["D"]["status"] == "NG"
+    # split verifiers: one verdict file per agent, applied together
+    (run2 / "results.json").write_text(json.dumps({"cases": [
+        {"id": "A", "status": "OK", "reason": "", "note": ""}, {"id": "C", "status": "OK", "reason": "", "note": ""}]}))
+    (d / "v2.json").write_text('{"cases":[{"id":"C","verdict":"confirmed","reason":"mail shown"}]}')
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.main(["verdicts", str(run2), str(d / "v.json"), str(d / "v2.json")])
+    got = json.loads((run2 / "results.json").read_text())
+    assert [c["status"] for c in got["cases"]] == ["OK", "OK"] and len(got["verifier"]["files"]) == 2, got
+    # subset run (--only): other cases are left out, not Not test; coverage speaks only for their spec items
+    (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-1", "title": "a", "tc": ["TC-buy-0001"]},
+                                                        {"id": "S-2", "title": "b", "tc": ["TC-buy-0006"]}]}))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.main(["collect", str(run), str(d / "cases.json"), "--only", "TC-buy-0001,TC-buy-0003,TC-buy-0009"])  # 0009 obsolete
+        run_results.report(run, d / "trace.json")
+    sub = json.loads((run / "results.json").read_text())
+    assert [c["id"] for c in sub["cases"]] == ["TC-buy-0001", "TC-buy-0003"] and sub["only"] == ["TC-buy-0001", "TC-buy-0003"]
+    page = (run / "report/index.html").read_text()
+    assert "Spec coverage (subset run: 2 cases)" in page and "1/1 spec items" in page, page[page.find("Spec coverage"):][:200]
     print("ok")
 
 

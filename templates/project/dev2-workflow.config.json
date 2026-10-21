@@ -8,6 +8,7 @@
       "en"
     ]
   },
+  "spec_hints": [],
   "repos": {
     "fe": "/abs/path/to/fe-repo",
     "be": "/abs/path/to/be-repo"

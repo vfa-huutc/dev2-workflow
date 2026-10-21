@@ -16,6 +16,8 @@ Read `qa/<feature>/status.json` (absent = start) and route:
 | `spec-analyze` / `screenshots` | stop until the dev adds them, then re-run spec-analyze |
 | `spec-analyze` / `""` | `dev2-workflow:qa-questions` (Mode A) |
 | `qa-questions` / `client answers` | **checkpoint 1** — stop; continue to testcase-gen only if the dev says so (open questions become assumption cases). Answers arrived → qa-questions Mode B, then testcase-gen |
+| `qa-questions` / `testcase-gen` | answers already applied (`answers` file) → `dev2-workflow:testcase-gen`; questions in `open` stay assumption cases. New answers to those → Mode B again |
+| `spec-diff` / `screenshots` | stop until the dev adds them, then finish spec-diff (read them, complete `spec-diff-<ver>.md`) |
 | `spec-diff` / `testcase-gen` | `dev2-workflow:testcase-gen` (applies the diff) |
 | `testcase-gen` / `testcase-audit` | coverage gate: `tc_xlsx.py coverage … --na … --trace …` must exit 0, else back to testcase-gen; then `dev2-workflow:testcase-audit` |
 | `testcase-audit` / `dev approval` | **checkpoint 2** — stop until the dev approves the audit fixes |

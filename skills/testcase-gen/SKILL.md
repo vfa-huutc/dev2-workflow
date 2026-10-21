@@ -5,9 +5,12 @@ description: Generate or update test cases in the team Excel format (Testcase_te
 
 # testcase-gen
 
-Read `PLUGIN/docs/conventions.md` and `qa/profile.md` ("Test case style") first. If `config.testcase_reference` is set,
-dump it and read its example sheets so the wording matches:
+Read `PLUGIN/docs/conventions.md` and `qa/profile.md` ("Test case style") first. If `config.testcase_reference` is set
+(a golden check passes its own `reference.xlsx` instead), dump it and read its example sheets so the wording matches:
 `uv run PLUGIN/scripts/spec_xlsx.py <config.testcase_reference> qa/<feature>/spec/ref-dump`
+The reference teaches wording and structure only. Its sheets or rows for this same feature (an older manual round) are
+skipped: they predate the current spec, and every case comes from the spec, Q&A and checklist. Skip sheets holding
+environment data (URLs, accounts, PINs) as well.
 
 Inputs: `qa/profile.md`, `analysis.md`, `qa.json` (answers + open questions), `qa/common-cases.md`, `trace.json`, existing `cases.json`
 (if any), any `spec-diff-*.md` not yet applied.
@@ -32,8 +35,9 @@ Inputs: `qa/profile.md`, `analysis.md`, `qa.json` (answers + open questions), `q
    screen, response, DB or log; copy on-screen text and messages verbatim from the spec), `trace` (`S-…; Q-…`), `assumption`.
 3. **Stable ids**: keep existing ids for the same case; new cases take the next `TC-<feature>-nnnn`; removed → `obsolete: true`.
    **Spec diffs and Q&A answers**: apply every `spec-diff-*.md` and `qa-answers-*.md` not marked `applied` — do each proposed action (update expected/data, new
-   case with its kind, obsolete), add the version to the case `trace` (`S-…; v1.5`), then add `Status: applied <date>` at
-   the top of that file. Re-run coverage afterwards (a changed limit needs its boundary trio again).
+   case with its kind, obsolete), add the version to the case `trace` (`S-…; v1.5`), then add the applied stamp at the top
+   of that file: `Status: applied <date> — cases: <every case id added, changed or made obsolete>` (conventions).
+   Re-run coverage afterwards (a changed limit needs its boundary trio again).
 4. Write `qa/<feature>/cases.json`, then check coverage — fix every gap (add cases or justify n/a) until it exits 0:
    `uv run PLUGIN/scripts/tc_xlsx.py coverage qa/<feature>/cases.json --na qa/<feature>/coverage.md --trace qa/<feature>/trace.json`
    Then
@@ -52,4 +56,4 @@ not applicable (and why), then the **Outputs** block (conventions): Testcase Exc
 > Next: run `/dev2-workflow:testcase-audit` — an independent agent re-reads the original spec (not my analysis) and checks
 > these cases for missing / wrong / untraceable cases and coverage gaps. Run it now?
 Do not move on to `/dev2-workflow:test-run` before the audit has run and the dev has approved its fixes
-(after a partial re-generation, the audit may be limited to the changed and new cases).
+(after a partial re-generation, the audit focuses on the cases in the applied stamp).

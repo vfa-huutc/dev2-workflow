@@ -5,7 +5,7 @@
 """Dump an Excel spec into per-sheet text files the agent can read, and find visuals
 (images, shapes, charts) that cell text misses.
 
-  uv run spec_xlsx.py <spec.xlsx> <out_dir>
+  uv run spec_xlsx.py <spec.xlsx> <out_dir> [--hints grey-fill,white-text]   # hints: config.spec_hints, see spec_diff.py
 
 Writes <out_dir>/index.json and <out_dir>/sheets/NN_<name>.txt — read the same way spec_diff.py reads (Long's engine):
   row 19: A="…" | E="…"                       one line per non-empty row, cells by column letter
@@ -17,14 +17,14 @@ index.json: {"sheets": [{"no", "name", "state", "dims", "cells", "struck", "file
              "visuals": [{"kind": "image|shape|chart|group|connector", "from": "B12", "to": "H30", "text": "...",
                           "file": "images/04_B12.png" (pictures only)}]}]}
 """
-import json, posixpath, re, sys, zipfile
+import argparse, json, posixpath, re, sys, zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from openpyxl.utils import get_column_letter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from spec_diff import Book, q, row_summary, shape_text, walk  # noqa: E402  (spec reading engine by Long)
+from spec_diff import Book, q, row_summary, set_hints, shape_text, walk  # noqa: E402  (spec reading engine by Long)
 
 NS = {
     "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -138,6 +138,8 @@ def main(spec, out_dir):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
-    main(sys.argv[1], sys.argv[2])
+    ap = argparse.ArgumentParser(usage=__doc__)
+    ap.add_argument("spec"); ap.add_argument("out_dir"); ap.add_argument("--hints")
+    a = ap.parse_args()
+    set_hints(a.hints)
+    main(a.spec, a.out_dir)

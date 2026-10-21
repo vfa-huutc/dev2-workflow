@@ -55,6 +55,48 @@ def main():
     with contextlib.redirect_stdout(out):
         spec_diff.main_args([str(d / "m.xlsx"), "--tag", "v1.5"])
     assert 'row 2: B="new rule [red]" | C="[v1.5]"' in out.getvalue() and "total: 1 items" in out.getvalue(), out.getvalue()
+
+    # opt-in deletion hints (config.spec_hints): grey fills — literal, indexed, theme + tint — and white text; off by default
+    from openpyxl.styles.colors import Color
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+    import xml.etree.ElementTree as ET
+    wb3 = openpyxl.Workbook(); ws = wb3.active; ws.title = "Spec"
+    ws["A1"] = "error row"; ws["A1"].fill = PatternFill("solid", fgColor="FFD9D9D9")
+    ws["A2"] = "api row"; ws["A2"].fill = PatternFill("solid", fgColor=Color(indexed=22))
+    ws["A3"] = "theme grey"; ws["A3"].fill = PatternFill("solid", fgColor=Color(theme=0, tint=-0.1499984740745262))
+    ws["A4"] = "header"; ws["A4"].fill = PatternFill("solid", fgColor="FFDDEBF7")  # pastel blue header styling
+    ws["A5"] = "hidden"; ws["A5"].font = Font(color="FFFFFFFF")
+    ws["A6"] = CellRichText(["keep ", TextBlock(InlineFont(color=Color(rgb="FFFFFFFF")), "gone")])
+    ws["A7"] = "heading"; ws["A7"].font = Font(color="FFFFFFFF"); ws["A7"].fill = PatternFill("solid", fgColor="FFC00000")
+    wb3.save(d / "h.xlsx")
+    cells = lambda: {r.where: r.cells[1] for r in spec_diff.sheet_rows(spec_diff.Book(d / "h.xlsx").wb["Spec"])}
+    assert cells() == {1: "error row", 2: "api row", 3: "theme grey", 4: "header", 5: "hidden", 6: "keep gone", 7: "heading"}, cells()
+    sp = ET.fromstring(
+        '<xdr:sp xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:txBody><a:p>'
+        '<a:r><a:t>note </a:t></a:r>'
+        '<a:r><a:rPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:rPr><a:t>old text</a:t></a:r>'
+        '<a:r><a:rPr><a:solidFill><a:schemeClr val="bg1"><a:lumMod val="65000"/></a:schemeClr></a:solidFill></a:rPr>'
+        '<a:t> grey</a:t></a:r></a:p></xdr:txBody></xdr:sp>')
+    assert spec_diff.shape_text(sp) == "note old text grey"
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            spec_diff.main_args([str(d / "h.xlsx"), "--hints", "grey-fill,white-text"])  # no old version: marked text listed
+        got = cells()
+        assert got[1] == "error row [fill grey D9D9D9]" and got[2] == "api row [fill grey C0C0C0]", got
+        assert got[3] == "theme grey [fill grey D9D9D9]" and got[4] == "header", got
+        assert got[5] == "<white>hidden</white>" and got[6] == "keep <white>gone</white>", got
+        assert got[7] == "heading", got  # white on a dark fill is visible
+        assert spec_diff.shape_text(sp) == "note <white>old text</white> grey"  # darkened bg1 is grey, not white
+        button = ET.fromstring(ET.tostring(sp).decode().replace(
+            "<xdr:txBody>", '<xdr:spPr><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></xdr:spPr><xdr:txBody>'))
+        assert spec_diff.shape_text(button) == "note old text grey"  # white label on a filled shape is visible
+        assert spec_diff.change_tag("a b", "a <white>b</white>") == "  [white text only]"
+        assert "total: 5 items" in out.getvalue(), out.getvalue()
+    finally:
+        spec_diff.set_hints(None)
     print("ok")
 
 

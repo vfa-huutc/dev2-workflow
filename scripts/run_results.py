@@ -3,9 +3,9 @@
 # ///
 """Turn a Playwright JSON report into results.json + evidence, then into a static HTML report.
 
-  uv run run_results.py collect <run_dir> <cases.json> [--meta meta.json]
+  uv run run_results.py collect <run_dir> <cases.json> [--meta meta.json] [--only TC-a-0001,TC-a-0002]
   uv run run_results.py report  <run_dir> [--trace trace.json]
-  uv run run_results.py verdicts <run_dir> <verdicts.json>   # apply the expectation-verifier agent's output
+  uv run run_results.py verdicts <run_dir> <verdicts.json> [<verdicts-2.json> …]   # expectation-verifier output(s)
 
 collect reads <run_dir>/pw-report*.json (a re-run pass with PW_PASS adds pw-report-<pass>.json; the newest
 result per TC wins), copies evidence to <run_dir>/report/evidence/<TC id>/,
@@ -13,6 +13,8 @@ writes <run_dir>/results.json. Status rules:
   passed -> OK, failed -> NG, flaky (NG then OK) -> Flaky, skipped -> Not test (reason from notTest()),
   test title != "<TC id> <small item>" -> Not test (guards against a test carrying the wrong TC id),
   no test for a case -> Not test, OK but an Expected line has no "EXP: <line>" step -> Not test.
+--only limits the run to those cases (a subset run, e.g. the cases a code change affects): the others are left out of
+results.json instead of becoming Not test, and the report's coverage covers only the spec items they trace to.
 The expectation-verifier agent may then set a case to Pending (status + reason) in results.json.
 meta.json (optional): {"feature", "round", "dump_date", "commits": {"FE": "...", "BE": "..."}} copied into results.json.
 """
@@ -82,14 +84,26 @@ def shrink(path):
     return False
 
 
-def collect(run_dir, cases_path, meta_path=None):
+def collect(run_dir, cases_path, meta_path=None, only=None):
     run = Path(run_dir)
     latest = {}  # TC id -> (title, test) from the newest report that ran it
     for f in sorted(run.glob("pw-report*.json"), key=lambda f: f.stat().st_mtime):
         for title, t in tests(json.loads(f.read_text())):
             if m := TC_ID.match(title):
                 latest[m[1]] = (title, t)
-    cases = {c["id"]: c for c in json.loads(Path(cases_path).read_text())["cases"] if not c.get("obsolete")}
+    all_cases = json.loads(Path(cases_path).read_text())["cases"]
+    cases = {c["id"]: c for c in all_cases if not c.get("obsolete")}
+    if only:
+        # an applied stamp also lists the cases it made obsolete: nothing to run for them
+        obsolete = {c["id"] for c in all_cases if c.get("obsolete")}
+        if set(only) & obsolete:
+            print(f"--only: skipping obsolete {sorted(set(only) & obsolete)}")
+        only = [x for x in only if x not in obsolete]
+        unknown = sorted(set(only) - set(cases))
+        if unknown:
+            sys.exit(f"--only: not in cases.json: {unknown}")
+        cases = {k: v for k, v in cases.items() if k in only}
+        latest = {k: v for k, v in latest.items() if k in only}
     ev_root = run / "report" / "evidence"
     ev_root.mkdir(parents=True, exist_ok=True)
     out = {}
@@ -134,7 +148,7 @@ def collect(run_dir, cases_path, meta_path=None):
                             "actual": "", "expectations": [], "evidence": [], "note": "no automated test"})
     meta = json.loads(Path(meta_path).read_text()) if meta_path else {}
     order = list(cases) + [k for k in out if k not in cases]
-    res = {**meta, "cases": [out[k] for k in order]}
+    res = {**meta, **({"only": sorted(only)} if only else {}), "cases": [out[k] for k in order]}
     (run / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
     counts = {}
     for c in res["cases"]:
@@ -144,14 +158,18 @@ def collect(run_dir, cases_path, meta_path=None):
     print(f"evidence: {ev_root.resolve()}/<TC id>/")
 
 
-def verdicts(run_dir, verdicts_path):
-    """Apply {"cases":[{"id","verdict","reason"}]} from the expectation-verifier agent: unconfirmed OK/Flaky -> Pending.
+def verdicts(run_dir, verdicts_paths):
+    """Apply {"cases":[{"id","verdict","reason"}]} from the expectation-verifier agent(s): unconfirmed OK/Flaky -> Pending.
+    Several files = one per verifier when the cases were split between agents.
     Deterministic on purpose — the session that ran the tests never edits verdicts by hand."""
     run = Path(run_dir)
     res = json.loads((run / "results.json").read_text())
-    text = Path(verdicts_path).read_text()
-    data = json.loads(text[text.index("{"): text.rindex("}") + 1])  # tolerate prose around the JSON
-    by_id = {v["id"]: v for v in data["cases"]}
+    paths = [verdicts_paths] if isinstance(verdicts_paths, (str, Path)) else list(verdicts_paths)
+    by_id = {}
+    for path in paths:
+        text = Path(path).read_text()
+        data = json.loads(text[text.index("{"): text.rindex("}") + 1])  # tolerate prose around the JSON
+        by_id.update({v["id"]: v for v in data["cases"]})
     checked = changed = 0
     missing = []
     for c in res["cases"]:
@@ -169,7 +187,7 @@ def verdicts(run_dir, verdicts_path):
     for c in res["cases"]:  # an OK the verifier never looked at is not trusted either
         if c["id"] in missing:
             c["status"], c["reason"], c["note"] = "Pending", "verifier: not checked", "verifier: not checked"
-    res["verifier"] = {"checked": checked, "pending": changed + len(missing), "file": str(Path(verdicts_path).resolve())}
+    res["verifier"] = {"checked": checked, "pending": changed + len(missing), "files": [str(Path(x).resolve()) for x in paths]}
     (run / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
     print(json.dumps({"checked": checked, "to_pending": changed, "not_checked": missing}))
     print(f"results:  {(run / 'results.json').resolve()}")
@@ -276,12 +294,15 @@ def report(run_dir, trace_path=None):
     cov = ""
     if trace_path and Path(trace_path).exists():
         items = json.loads(Path(trace_path).read_text())["items"]
+        if res.get("only"):  # a subset run speaks only for the spec items its cases trace to
+            items = [i for i in items if set(i.get("tc") or []) & set(res["only"])]
         by_id = {c["id"]: c for c in cases}
         no_tc = [i for i in items if not i.get("tc")]
         all_nt = [i for i in items if i.get("tc") and all(by_id.get(t, {}).get("status", "Not test") == "Not test" for t in i["tc"])]
         assumed = [i for i in items if i.get("assumption_only")]
         li = lambda xs: "".join(f"<li>{esc(i['id'])} {esc(i.get('title'))}</li>" for i in xs) or "<li>none</li>"
-        cov = (f"<h2>Spec coverage</h2><p>{len(items) - len(no_tc)}/{len(items)} spec items have test cases.</p>"
+        scope = f" (subset run: {len(res['only'])} cases)" if res.get("only") else ""
+        cov = (f"<h2>Spec coverage{scope}</h2><p>{len(items) - len(no_tc)}/{len(items)} spec items have test cases.</p>"
                f"<details><summary>No test case ({len(no_tc)})</summary><ul>{li(no_tc)}</ul></details>"
                f"<details><summary>Covered only by assumption-based cases ({len(assumed)})</summary><ul>{li(assumed)}</ul></details>"
                f"<details><summary>All cases Not test ({len(all_nt)})</summary><ul>{li(all_nt)}</ul></details>")
@@ -310,11 +331,12 @@ def main(argv=None):
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("collect"); c.add_argument("run_dir"); c.add_argument("cases"); c.add_argument("--meta")
+    c.add_argument("--only", help="comma-separated TC ids: a subset run")
     r = sub.add_parser("report"); r.add_argument("run_dir"); r.add_argument("--trace")
-    v = sub.add_parser("verdicts"); v.add_argument("run_dir"); v.add_argument("verdicts")
+    v = sub.add_parser("verdicts"); v.add_argument("run_dir"); v.add_argument("verdicts", nargs="+")
     a = p.parse_args(argv)
     if a.cmd == "collect":
-        collect(a.run_dir, a.cases, a.meta)
+        collect(a.run_dir, a.cases, a.meta, [x.strip() for x in a.only.split(",") if x.strip()] if a.only else None)
     elif a.cmd == "report":
         report(a.run_dir, a.trace)
     else:
