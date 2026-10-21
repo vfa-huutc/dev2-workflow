@@ -13,7 +13,15 @@ skipped: they predate the current spec, and every case comes from the spec, Q&A 
 environment data (URLs, accounts, PINs) as well.
 
 Inputs: `qa/profile.md`, `analysis.md`, `qa.json` (answers + open questions), `qa/common-cases.md`, `trace.json`, existing `cases.json`
-(if any), any `spec-diff-*.md` not yet applied.
+(if any), any `spec-diff-*.md` not yet applied. No `analysis.md` → run `/dev2-workflow:spec-analyze` first, unless the
+team already has test cases (below). `qa.json` missing → generate without it (open points become assumption cases).
+
+**Existing test cases instead of generating** (a hand-written sheet from the team or client): import them —
+`uv run PLUGIN/scripts/tc_xlsx.py import "<their.xlsx>" qa/<feature>/Testcase_<feature>.xlsx --sheet "<sheet>" --feature <feature> [--layout qa/testcase-layout.json] > qa/<feature>/cases.json`
+(the VFA layout is the default; another layout → `qa/testcase-layout.json` as in setup). The original file is never
+touched; results go into the working copy. Then set `kind` on every case, `trace` to spec items when a spec exists,
+mark cases you cannot automate, and run coverage as information (an imported set may not cover every kind — list the
+gaps for the dev rather than inventing cases). Audit stays recommended; the dev may skip it for an imported set.
 
 1. **Coverage rules (mandatory — `tc_xlsx.py coverage` enforces them).** For every spec item write:
    - **happy** — the normal successful flow(s); one per distinct successful outcome.

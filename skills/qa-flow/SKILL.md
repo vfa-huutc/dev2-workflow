@@ -12,7 +12,7 @@ Read `qa/<feature>/status.json` (absent = start) and route:
 
 | status `step` / `waiting_on` | next |
 |---|---|
-| (none) | `dev2-workflow:spec-analyze` |
+| (none) | `dev2-workflow:spec-analyze`; the team already has test cases → testcase-gen "Existing test cases" (import), then test-run |
 | `spec-analyze` / `screenshots` | stop until the dev adds them, then re-run spec-analyze |
 | `spec-analyze` / `""` | `dev2-workflow:qa-questions` (Mode A) |
 | `qa-questions` / `client answers` | **checkpoint 1** — stop; continue to testcase-gen only if the dev says so (open questions become assumption cases). Answers arrived → qa-questions Mode B, then testcase-gen |

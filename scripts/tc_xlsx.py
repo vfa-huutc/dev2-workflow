@@ -8,6 +8,10 @@ templates/Testcase_template.xlsx); a project with another template passes --layo
   uv run tc_xlsx.py write   <cases.json> <out.xlsx> [--template T] [--layout L] [--project P]
   uv run tc_xlsx.py results <results.json> <out.xlsx> --sheet S --round N [--date YYYY-MM-DD] [--layout L]
   uv run tc_xlsx.py read    <xlsx> --sheet S [--layout L]               -> cases JSON on stdout
+  uv run tc_xlsx.py import  <team.xlsx> <working copy.xlsx> --sheet S --feature F --layout L > cases.json
+        existing hand-written test cases: copies the workbook (the original is never touched), gives every case row a
+        stable id TC-<F>-NNNN in the layout's (hidden) id column — ids already there are kept on re-import — fills
+        merged / blank large & medium items down, and prints cases.json. Results are then written to the working copy.
   uv run tc_xlsx.py relabel <template.xlsx> <out.xlsx> --lang en[,ja,vi,ko] [--layout L]   (header language variant)
   uv run tc_xlsx.py layout                                               -> print the default layout JSON
   uv run tc_xlsx.py coverage <cases.json> [--na coverage.md] [--trace trace.json] -> spec item × kind matrix; exit 1 on gaps
@@ -175,6 +179,36 @@ def read(path, sheet, L):
     json.dump({"sheet": sheet, "cases": out}, sys.stdout, ensure_ascii=False, indent=1)
 
 
+def import_sheet(src, out, sheet, feature, L):
+    wb = openpyxl.load_workbook(src)
+    ws = wb[sheet]
+    for rng in list(ws.merged_cells.ranges):  # merged large/medium labels: the value lives in the top-left cell only
+        top = ws.cell(rng.min_row, rng.min_col).value
+        ws.unmerge_cells(str(rng))
+        for row in ws.iter_rows(min_row=rng.min_row, max_row=rng.max_row, min_col=rng.min_col, max_col=rng.max_col):
+            for cell in row:
+                cell.value = top
+    cols, idc = L["cols"], L["id_col"]
+    used = [int(m[1]) for r in range(L["first_row"], ws.max_row + 1)
+            if (m := re.match(rf"TC-{re.escape(feature)}-(\d{{4}})$", str(ws[f"{idc}{r}"].value or "")))]
+    n, last = max(used, default=0), {}
+    for r in range(L["first_row"], ws.max_row + 1):
+        for k in ("large", "medium"):  # blank = same as the row above
+            v = ws[f"{cols[k]}{r}"].value
+            if v:
+                last[k] = v
+            elif k in last:
+                ws[f"{cols[k]}{r}"] = last[k]
+        if not (ws[f"{cols['small']}{r}"].value or ws[f"{cols['expected']}{r}"].value) or ws[f"{idc}{r}"].value:
+            continue
+        n += 1
+        ws[f"{idc}{r}"] = f"TC-{feature}-{n:04d}"
+    ws.column_dimensions[idc].hidden = True
+    wb.save(out)
+    read(out, sheet, L)
+    print(f"\nimported -> {Path(out).resolve()} (ids in hidden column {idc})", file=sys.stderr)
+
+
 def coverage(cases_path, na_path=None, trace_path=None):
     """Every spec item needs >=1 case of each kind, or an "n/a — reason" line in coverage.md:
     `- S-04-15 negative: n/a — online feature, not this batch`  (kind `all` covers every kind).
@@ -235,10 +269,12 @@ def main(argv=None):
     r.add_argument("--sheet", required=True); r.add_argument("--round", required=True)
     r.add_argument("--date", default=datetime.date.today().isoformat())
     rd = sub.add_parser("read"); rd.add_argument("path"); rd.add_argument("--sheet", required=True)
+    im = sub.add_parser("import"); im.add_argument("src"); im.add_argument("out"); im.add_argument("--sheet", required=True)
+    im.add_argument("--feature", required=True)
     rl = sub.add_parser("relabel"); rl.add_argument("template"); rl.add_argument("out"); rl.add_argument("--lang", required=True)
     sub.add_parser("layout")
     cv = sub.add_parser("coverage"); cv.add_argument("cases"); cv.add_argument("--na"); cv.add_argument("--trace")
-    for sp in (w, r, rd, rl):
+    for sp in (w, r, rd, rl, im):
         sp.add_argument("--layout")
     a = p.parse_args(argv)
     if a.cmd == "layout":
@@ -254,6 +290,8 @@ def main(argv=None):
         results(a.results, a.out, a.sheet, a.round, datetime.date.fromisoformat(a.date), L)
     elif a.cmd == "read":
         read(a.path, a.sheet, L)
+    elif a.cmd == "import":
+        import_sheet(a.src, a.out, a.sheet, a.feature, L)
     else:
         relabel(a.template, a.out, a.lang.split(","), L)
 

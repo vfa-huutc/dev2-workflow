@@ -1,15 +1,17 @@
 name: qa-<project-slug>   # compose project per client project (never shared with another project)
 # Local Postgres for /dev2-workflow:test-run (copied to qa/docker-compose.db.yml by setup; match the project's version).
-#   POSTGRES_PASSWORD=... docker compose -f qa/docker-compose.db.yml up -d --wait
+# Values come from the app's local env (qa/migrate.sh sources it first); rename DB_* to the app's own key names.
 services:
   qa-postgres:
     image: postgres:16-alpine
     container_name: qa-<project-slug>-postgres   # setup fills the slug: one DB container per project
     environment:
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in the app local env}
+      POSTGRES_DB: ${DB_NAME:?set DB_NAME in the app local env}   # created on first start (fresh volume each run)
     ports:
-      - "127.0.0.1:${QA_DB_PORT:-5432}:5432"   # local only
+      - "127.0.0.1:${DB_PORT:-5432}:5432"   # local only; DB_PORT must be free (bind test) — not the dev's own DB port
     healthcheck:
-      test: pg_isready -U postgres
+      test: pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
       interval: 5s
       retries: 30

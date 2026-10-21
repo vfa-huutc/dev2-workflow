@@ -5,9 +5,32 @@ Design: [docs/design.md](docs/design.md) · Conventions every step follows: [doc
 
 ## Install (each dev, once)
 
+The repo is private: git must reach it without a prompt (installs and background updates never ask for a password).
+
 ```bash
-claude plugin marketplace add <git-url-of-this-repo>
+gh auth login && gh auth setup-git          # or an SSH key loaded in ssh-agent
+claude plugin marketplace add vfa-huutc/dev2-workflow
 claude plugin install dev2-workflow@vfa-qa
+```
+
+**Auto-update** is off by default for this (non-official) marketplace. Turn it on once: `/plugin` → Marketplaces →
+`vfa-qa` → *Enable auto-update*. Claude Code then pulls new commits a few minutes after a session starts and says
+"Plugin updated … run /reload-plugins". No SSH key → also `export CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1` (updates do not
+fall back to HTTPS). Manual update: `claude plugin update dev2-workflow@vfa-qa`, then `/reload-plugins`.
+
+`plugin.json` deliberately has **no `version`**: the version is the commit SHA, so every pushed commit reaches users.
+(A pinned version would hide every commit until the number changes.)
+
+For a whole team, the project's `.claude/settings.json` can declare it (each dev still needs git access and accepts the
+folder's trust prompt once):
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "vfa-qa": { "source": { "source": "github", "repo": "vfa-huutc/dev2-workflow" }, "autoUpdate": true }
+  },
+  "enabledPlugins": { "dev2-workflow@vfa-qa": true }
+}
 ```
 
 Supports: specs in Excel / PDF / Word / Markdown / Figma / wiki exports · any client language (`language` in config) ·
@@ -32,6 +55,13 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 | `/dev2-workflow:spec-diff` | new spec version → changed items, impacted cases, new questions |
 | `/dev2-workflow:spec-to-code` | spec change → plan → app code on your branch → independent spec review → unit tests + the affected test cases → PR description (uncommitted) |
 | `/dev2-workflow:golden-check` | plugin regression: freeze a feature + a trusted manual test case sheet once, then re-run testcase-gen + audit after prompt changes and compare matched / missed / extra with the last run |
+
+Each step also runs on its own; it names the step to run first when its input is missing. Common entry points:
+- **full flow from a spec**: `qa-flow <feature>` (or the steps in order);
+- **the team already has test cases**: `testcase-gen` → "Existing test cases" (`tc_xlsx.py import`, original file untouched), then `test-run`;
+- **only a Q&A list from a spec**: `spec-analyze` → `qa-questions`;
+- **the client sent a new spec version**: `spec-diff` → `testcase-gen` → `test-run`;
+- **re-publish an existing run**: `report-deploy`.
 
 First run in a repo: `/dev2-workflow:setup`. Everything goes to a **workspace outside git** (default
 `<repo parent>/dev2-workspace/<repo-name>/`, mapped in `~/.dev2-workflow/projects.json`) — the project repo only gets the Playwright tests in `tests/e2e-playwright/`, which you review and commit

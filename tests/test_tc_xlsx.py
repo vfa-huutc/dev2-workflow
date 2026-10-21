@@ -126,6 +126,25 @@ def main():
     with contextlib.redirect_stdout(out_):
         assert tc_xlsx.coverage(d / "cov.json", d / "coverage.md", d / "trace.json") == 1
     assert "S-01-03 happy" in out_.getvalue()
+    # import: a hand-written team sheet (merged large item, blank medium) gets stable ids in a hidden column
+    team = openpyxl.Workbook(); ws = team.active; ws.title = "TC"
+    ws["B4"], ws["C4"], ws["D4"], ws["H4"] = "Screen A", "Params", "missing id", "- Error CO-990"
+    ws["D5"], ws["H5"] = "too long", "- Error CO-991"
+    ws["B6"], ws["C6"], ws["D6"], ws["H6"] = "Screen B", "Coupons", "list", "- 3 rows\n- sorted"
+    ws.merge_cells("B4:B5")
+    team.save(d / "team.xlsx")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        tc_xlsx.import_sheet(d / "team.xlsx", d / "work.xlsx", "TC", "buy", tc_xlsx.DEFAULT_LAYOUT)
+    got = json.loads(out.getvalue())["cases"]
+    assert [c["id"] for c in got] == ["TC-buy-0001", "TC-buy-0002", "TC-buy-0003"], got
+    assert got[1]["large"] == "Screen A" and got[1]["medium"] == "Params" and got[2]["expected"] == ["3 rows", "sorted"], got
+    assert openpyxl.load_workbook(d / "team.xlsx").active["Y4"].value is None          # the original is never touched
+    wk = openpyxl.load_workbook(d / "work.xlsx"); wk["TC"]["D7"], wk["TC"]["H7"] = "new row", "- x"; wk.save(d / "work.xlsx")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        tc_xlsx.import_sheet(d / "work.xlsx", d / "work2.xlsx", "TC", "buy", tc_xlsx.DEFAULT_LAYOUT)
+    assert [c["id"] for c in json.loads(out.getvalue())["cases"]] == ["TC-buy-0001", "TC-buy-0002", "TC-buy-0003", "TC-buy-0004"]
     print("ok")
 
 
