@@ -28,7 +28,8 @@ Run each `config.start.*` in the background; wait until every `config.health_url
 Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an external service that must be set). Stop if unmet.
 
 ## 4. Generate specs → `<tests.repo>/tests/e2e-playwright/specs/<feature>/<group>.pw.ts` (committed later by the dev — see tests-in-repo)
-- One `test()` per non-obsolete case; title = `"<TC id> <small item>"`.
+- One `test()` per non-obsolete case; title = exactly `"<TC id> <small item>"` — build titles from `cases.json`, never type ids
+  by hand (the collector marks any test whose title differs from its case as `Not test`).
 - Every `expected` line wrapped in `expectation('<exact line>', async () => { …assertions… })` (helpers/expect.ts).
   A line you cannot check automatically → `notTest('<why>')` for the whole case. Never write an expectation with no assertion.
 - Selectors/routes: read the FE router and the screen's source files; prefer `getByRole`/`getByText` with the spec's text.
@@ -36,6 +37,10 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
 - Data: seed with `query()` from `helpers/db.ts` at the start of the test; `snapshot('db-before', …)` / `snapshot('db-after', …)`
   for every table the case reads/writes.
 - Auth, invalid-credential variants, native bridge, logs: exactly as `qa/profile.md` says, using the project's helpers.
+- Date-dependent cases: `setClock('<ISO with offset>')` before triggering (fake clock), reset it in `beforeEach`.
+- A case that needs a fault *inside* one run (data changed between two steps of the same batch/request) cannot be done
+  black-box → `notTest('<why>')`. Before writing an alert/validation case, check what the spec counts: pre-existing rows
+  usually do not count ("created by this run").
 - By case `type`:
   - **UI**: `page` with the configured device; video/trace/screenshot are automatic.
   - **API**: Playwright `request` fixture; attach request + response bodies with `test.info().attach`.
@@ -46,7 +51,7 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
     `qa/profile.md` defines a native runner.
 
 ## 5. Run
-`cd <tests.repo>/tests/e2e-playwright && RUN_DIR=$RUN SPEC_DIR=specs/<feature> npx playwright test` (retries=1 → flaky detection).
+`cd <tests.repo>/tests/e2e-playwright && RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test` (retries=1 → flaky detection).
 If a test fails because **the script** is wrong (bad locator, missing wait, wrong seed), fix the script and re-run that test.
 You may change locators, waits and seed data; you may **never** change an expectation's text or weaken its assertion to make
 it pass. List every script fix in `$RUN/notes.md`. A real app/spec mismatch stays NG.
