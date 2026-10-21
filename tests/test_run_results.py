@@ -28,7 +28,7 @@ def main():
             res("passed", [("EXP: Error screen", False)])]}]},
         {"title": "TC-buy-0003 ng", "tests": [{"status": "unexpected", "annotations": [], "results": [
             res("failed", [("EXP: Error screen", True)], error="\x1b[31mExpected visible\x1b[39m"),
-            res("failed", [("EXP: Error screen", True)], error="\x1b[31mExpected visible\x1b[39m")]}]},
+            res("failed", [("EXP: Error screen", True)], error="Error: expect(received).toBe(expected)\nExpected: 1\nReceived: 0")]}]},
         {"title": "TC-buy-0004 flaky", "tests": [{"status": "flaky", "annotations": [], "results": [
             res("failed", [("EXP: Error screen", True)], [{"name": "screenshot", "path": str(shot)}]),
             res("passed", [("EXP: Error screen", False)], [{"name": "screenshot", "path": str(shot)}])]}]},
@@ -51,7 +51,7 @@ def main():
     assert files == {"screenshot.png", "native-calls.json", "output_s3_qa-hulft_develop_依頼_46B1051-20261120.txt"}, files
     assert (run / "report/evidence/TC-buy-0001/native-calls.json").read_text() == '["connectSecApp://x"]'
     assert got["TC-buy-0002"]["status"] == "Not test" and "Log CO-990" in got["TC-buy-0002"]["reason"]
-    assert got["TC-buy-0003"]["status"] == "NG" and got["TC-buy-0003"]["actual"] == "Expected visible"
+    assert got["TC-buy-0003"]["status"] == "NG" and got["TC-buy-0003"]["note"] == "NG: Error screen — Expected: 1 / Received: 0", got["TC-buy-0003"]["note"]
     assert got["TC-buy-0003"]["expectations"] == [{"text": "Error screen", "status": "fail"}]
     assert got["TC-buy-0004"]["status"] == "Flaky"
     assert [e["file"] for e in got["TC-buy-0004"]["evidence"]] == ["attempt1-screenshot.png", "screenshot.png"]

@@ -121,9 +121,12 @@ def collect(run_dir, cases_path, meta_path=None):
         if status == "OK" and missing:
             status, reason = "Not test", "expectation not asserted: " + " / ".join(missing)
         err = strip_ansi((final.get("error") or {}).get("message", ""))
+        failed = [e["text"] for e in exps if e["status"] == "fail"]
+        detail = " / ".join(l.strip() for l in err.splitlines() if re.match(r"\s*(Expected|Received)\b", l))[:300]
         out[tc] = {"id": tc, "title": title, "status": status, "reason": reason, "actual": err[:2000],
                    "expectations": exps, "evidence": evidence,
-                   "note": reason or (err.splitlines()[0][:200] if err else "")}
+                   "note": reason or (f"NG: {failed[0]} — {detail}" if failed and detail else f"NG: {failed[0]}" if failed
+                                      else err.splitlines()[0][:200] if err else "")}
     for tc, c in cases.items():
         out.setdefault(tc, {"id": tc, "title": c.get("small", ""), "status": "Not test", "reason": "no automated test",
                             "actual": "", "expectations": [], "evidence": [], "note": "no automated test"})
