@@ -58,8 +58,8 @@ def save_attachments(result, dest, prefix):
             target = dest / f"{prefix}{safe}-{i}{ext}"; i += 1
         if a.get("path") and Path(a["path"]).exists():
             shutil.copyfile(a["path"], target)
-        elif a.get("body"):
-            target.write_bytes(base64.b64decode(a["body"]))
+        elif "body" in a:  # an empty body is evidence too (e.g. a 0-byte output file)
+            target.write_bytes(base64.b64decode(a["body"] or ""))
         else:
             continue
         out.append({"name": a["name"], "file": target.name, "attempt": prefix.rstrip("-") or "final"})

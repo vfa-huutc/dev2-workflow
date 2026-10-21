@@ -89,7 +89,11 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
   - *After a branch switch* install the repo's dependencies from its lockfile before booting.
   - *Call local binaries* (`./node_modules/.bin/<tool>`) in scripts and commands, not `npx` (shell wrappers can rewrite it).
   - *Files the app regenerates on boot* (e.g. GraphQL typings) are restored by the start script once the app is up.
-  - *Mail*: LocalStack SES stores raw MIME — the template `helpers/mail.ts` decodes it; use it, don't read `Subject` fields.
+  - *Mail*: LocalStack SES stores raw MIME — copy `PLUGIN/templates/aws/mail.ts` (decodes it, RFC 2047 subjects,
+    zone-less UTC timestamps) and `templates/aws/s3.ts` into the test helpers; don't read `Subject` fields yourself.
+  - *Phone / SMS / push* (AWS Connect, SNS, Twilio…): the code may hold **real phone numbers**. Before the first run,
+    prove the client is pointed at the local stack (endpoint env + fake credentials) by triggering one alert and reading
+    the error in the app log (e.g. LocalStack's XML reply). Never run with real credentials for these services.
 - **Auth/profile helpers**: known profile → copy `PLUGIN/profiles/<name>/helpers/*` into `tests/e2e-playwright/helpers/` and append
   `PLUGIN/profiles/<name>/env.example` to `tests/e2e-playwright/.env.example` (and `WS/qa/e2e.env`). Otherwise write `helpers/auth.ts` from what step 1
   found (reuse the existing e2e helper logic) — one function that returns a logged-in page or the auth params tests need.

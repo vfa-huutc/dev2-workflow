@@ -36,6 +36,9 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
   No confident locator → `notTest('locator not found: …')`, never a guess.
 - Data: seed with `query()` from `helpers/db.ts` at the start of the test; `snapshot('db-before', …)` / `snapshot('db-after', …)`
   for every table the case reads/writes.
+- **Evidence for every expectation**: after each run attach everything an Expected line can mention — input tables (not
+  only outputs), status tables, storage listings (with byte sizes, so 0-byte files are visible), mails, logs. The
+  expectation-verifier rejects an OK it cannot see in the evidence (first pilot: 23/65 OKs unprovable before this).
 - Auth, invalid-credential variants, native bridge, logs: exactly as `qa/profile.md` says, using the project's helpers.
 - Date-dependent cases: `setClock('<ISO with offset>')` before triggering (fake clock), reset it in `beforeEach`.
 - A case that needs a fault *inside* one run (data changed between two steps of the same batch/request) cannot be done
