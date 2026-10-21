@@ -40,9 +40,15 @@ Inputs: `qa/profile.md`, `analysis.md`, `qa.json` (answers + open questions), `q
    `uv run PLUGIN/scripts/tc_xlsx.py write qa/<feature>/cases.json qa/<feature>/Testcase_<feature>.xlsx --project "<config.project>"`
    (add `--template <config.testcase_template>` and `--layout <config.testcase_layout>` when set)
 5. Update `trace.json` (`tc` per item, `assumption_only` when every case of the item is an assumption).
-6. `status.json` → `{"step": "testcase-gen", "waiting_on": ""}`.
+6. `status.json` → `{"step": "testcase-gen", "waiting_on": "testcase-audit"}`.
 7. Optional: summarise user-level scenarios in the `User cases` sheet only if the dev asks.
 
 Report: the coverage matrix (spec item × kind), assumption cases (with Q ids), n/a entries with reasons, checklist items
 not applicable (and why), then the **Outputs** block (conventions): Testcase Excel, `cases.json`, `coverage.md`,
-`trace.json` (absolute paths). Next: `/dev2-workflow:testcase-audit`.
+`trace.json` (absolute paths).
+
+**End by suggesting the audit** — always, also after re-generating from a spec diff or Q&A answers:
+> Next: run `/dev2-workflow:testcase-audit` — an independent agent re-reads the original spec (not my analysis) and checks
+> these cases for missing / wrong / untraceable cases and coverage gaps. Run it now?
+Do not move on to `/dev2-workflow:test-run` before the audit has run and the dev has approved its fixes
+(after a partial re-generation, the audit may be limited to the changed and new cases).
