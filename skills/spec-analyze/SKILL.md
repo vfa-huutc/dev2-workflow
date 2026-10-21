@@ -15,7 +15,9 @@ inside WS. No workspace → tell the dev to run `/dev2-workflow:setup` first and
    - Excel: `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<file> qa/<feature>/spec/dump`
      The dump keeps `~~struck~~` (removed) text and ` [comment: …]` (conventions), and extracts embedded pictures to
      `spec/dump/images/` — read them directly. To see what the client deleted in a sheet:
-     `uv run PLUGIN/scripts/spec_diff.py qa/<feature>/spec/<file>` (lists struck text only).
+     `uv run PLUGIN/scripts/spec_diff.py qa/<feature>/spec/<file>` (lists struck text only); what the latest version
+     changed (client version tags): `uv run PLUGIN/scripts/spec_diff.py qa/<feature>/spec/<file> --tag v1.5 --sheet "<sheet>"`.
+     Rows marked `[red]` / `[fill …]` are likely recent changes — check them first and quote them in `analysis.md`.
    - PDF / images: Read tool, page by page. Word (.docx): the `docx` skill if available, else ask for a PDF export.
    - Markdown / text: read directly.
    - Figma: the Figma connector if connected (frames + text), else ask for exported PNG/PDF of each frame.

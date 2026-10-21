@@ -10,6 +10,8 @@ Usage:
   uv run spec_diff.py BOOK.xlsx --sheets "<old sheet>" "<new sheet>" [--json …] [--trace …]   # versions side by side
   uv run spec_diff.py OLD.xlsx NEW.xlsx --sheets "<old sheet>" "<new sheet>"                  # one sheet pair across books
   uv run spec_diff.py NEW.xlsx          # no old version: list struck (removed) text only
+  uv run spec_diff.py NEW.xlsx --tag v1.5 [--sheet NAME]  # rows the client tagged [v1.5] / 【v1.5】 (no old file needed)
+Cells also carry change markers: " [red]" (red text), " [fill RRGGBB]" (yellow highlight), " (merged A1:A9)" (multi-row label).
   uv run spec_diff.py --dump BOOK.xlsx  # every non-empty cell and shape text, e.g. a client QA workbook
 
 --json writes every change as a record {sheet, kind, old_ref, new_ref, old, new, tag, items}.
@@ -105,6 +107,36 @@ def fmt_value(v):
     return str(v)
 
 
+def _rgb(color):
+    """'RRGGBB' of an openpyxl color when it is a literal RGB (theme/indexed colors can't be resolved here)."""
+    rgb = getattr(color, "rgb", None) if color is not None and getattr(color, "type", "rgb") == "rgb" else None
+    return rgb[-6:].upper() if isinstance(rgb, str) and len(rgb) >= 6 else None
+
+
+def _reddish(color):
+    rgb = _rgb(color)
+    if not rgb:
+        return False
+    r, g, b = (int(rgb[i:i + 2], 16) for i in (0, 2, 4))
+    return r >= 0xC0 and g <= 0x70 and b <= 0x70
+
+
+def marks(cell):
+    """Client change markers: red text (often 変更箇所 / new or changed) and a highlight fill."""
+    out = []
+    v = cell.value
+    runs = [i.font.color for i in v if isinstance(i, TextBlock) and i.font is not None] if isinstance(v, CellRichText) else []
+    if _reddish(cell.font.color if cell.font else None) or any(_reddish(c) for c in runs):
+        out.append("red")
+    fill = cell.fill
+    if fill is not None and fill.fill_type == "solid":
+        rgb = _rgb(fill.fgColor)
+        # only highlighter yellows (FFFF00, FFFF99, FFF2CC…): pastel blues/greens are table-header styling, not change marks
+        if rgb and int(rgb[0:2], 16) >= 0xE0 and int(rgb[2:4], 16) >= 0xE0 and int(rgb[4:6], 16) <= 0xCC:
+            out.append(f"fill {rgb}")
+    return f" [{', '.join(out)}]" if out else ""
+
+
 def cell_text(cell):
     v = cell.value
     text = ""
@@ -115,6 +147,8 @@ def cell_text(cell):
             text = render([(bool(i.font.strike), i.text) if isinstance(i, TextBlock) else (whole, str(i)) for i in v])
         else:
             text = render([(whole, fmt_value(v))])
+    if text:
+        text += marks(cell)
     if cell.comment is not None and cell.comment.text.strip():
         text += f" [comment: {cell.comment.text.strip()}]"
     return text
@@ -130,6 +164,8 @@ class Item:
 
 
 def sheet_rows(ws):
+    # a label merged over several rows applies to all of them (e.g. a step-matrix row heading): say so
+    spans = {(m.min_row, m.min_col): m.coord for m in ws.merged_cells.ranges if m.max_row > m.min_row}
     rows = []
     for row in ws.iter_rows():
         cells = {}
@@ -137,6 +173,8 @@ def sheet_rows(ws):
             if c.value is not None or c.comment is not None:
                 t = cell_text(c)
                 if t:
+                    if (c.row, c.column) in spans:
+                        t += f" (merged {spans[(c.row, c.column)]})"
                     cells[c.column] = t
         if row:
             sig = "\x1f".join(f"{col}={t}" for col, t in sorted(cells.items()))
@@ -491,6 +529,25 @@ def diff_workbooks(old_path, new_path, pictures=False, json_out=None, trace=None
         extract_pictures(picture_changes)
 
 
+def list_tagged(path, tag_text, sheets=None):
+    """Rows (and shapes) carrying a version tag such as [v1.5] / 【v1.5】 — what changed in that version, from one file."""
+    book = Book(path)
+    pat = re.compile(r"[\[【]\s*" + re.escape(tag_text) + r"\s*[\]】]", re.I)
+    print(f"workbook: {path} (rows tagged {tag_text})")
+    total = 0
+    for name in book.wb.sheetnames:
+        if sheets and name not in sheets:
+            continue
+        rows, shapes, _ = book.sheet(name)
+        lines = [f"  row {r.where}: {row_summary(r)}" for r in rows if any(pat.search(t) for t in r.cells.values())]
+        lines += [f"  shape text at {s.where}: {q(s.sig)}" for s in shapes if pat.search(s.sig)]
+        if lines:
+            total += len(lines)
+            print(heading(book, name, len(lines), f"items tagged {tag_text}"))
+            print("\n".join(lines))
+    print(f"total: {total} items tagged {tag_text}")
+
+
 def list_struck(path):
     book = Book(path)
     print(f"workbook: {path} (no old version; struck text = removed)")
@@ -524,9 +581,15 @@ def main_args(argv=None):
     ap.add_argument("--pictures", action="store_true")
     ap.add_argument("--dump", action="store_true")
     ap.add_argument("--sheets", nargs=2, metavar=("OLD_SHEET", "NEW_SHEET"))
+    ap.add_argument("--tag", help="list rows tagged with this version, e.g. v1.5 ([v1.5] / 【v1.5】)")
+    ap.add_argument("--sheet", action="append", help="with --tag: only these sheets")
     ap.add_argument("--json")
     ap.add_argument("--trace")
     args = ap.parse_args(argv)
+    if args.tag:
+        if len(args.workbooks) != 1:
+            sys.exit("--tag takes one workbook")
+        return list_tagged(args.workbooks[0], args.tag, args.sheet)
     if args.sheets:
         if len(args.workbooks) not in (1, 2):
             sys.exit("--sheets takes one workbook (both sheets in it) or two (old, new)")

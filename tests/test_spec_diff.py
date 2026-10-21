@@ -41,6 +41,20 @@ def main():
     assert by[("row removed", "row 6")]["old"].endswith('"obsolete rule"') and by[("row removed", "row 6")]["items"] == ["S-2"]
     assert not any(r["kind"] == "changed" and r["new_ref"] == "B4" for r in recs)  # rule A only moved: not a change
     assert "[strikethrough only]" in text
+
+    # change markers: red text, highlight fill, multi-row merged label; --tag lists version-tagged rows
+    from openpyxl.styles import PatternFill
+    wb2 = openpyxl.Workbook(); ws = wb2.active; ws.title = "Spec"
+    ws["A1"] = "Execution day"; ws.merge_cells("A1:A3"); ws["B1"] = "3a run"
+    ws["B2"] = "new rule"; ws["B2"].font = Font(color="FFFF0000"); ws["C2"] = "[v1.5]"
+    ws["B3"] = "changed value"; ws["B3"].fill = PatternFill("solid", fgColor="FFFFFF00")
+    wb2.save(d / "m.xlsx")
+    rows = {r.where: r.cells for r in spec_diff.sheet_rows(spec_diff.Book(d / "m.xlsx").wb["Spec"])}
+    assert rows[1][1] == "Execution day (merged A1:A3)" and rows[2][2] == "new rule [red]" and rows[3][2] == "changed value [fill FFFF00]", rows
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        spec_diff.main_args([str(d / "m.xlsx"), "--tag", "v1.5"])
+    assert 'row 2: B="new rule [red]" | C="[v1.5]"' in out.getvalue() and "total: 1 items" in out.getvalue(), out.getvalue()
     print("ok")
 
 

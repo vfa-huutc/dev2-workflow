@@ -79,14 +79,22 @@ def visuals_by_sheet(path, images_dir=None):
                     text = shape_text(body) if k in ("shape", "group") else ""
                     v = {"kind": k, "from": cell(anchor.find("xdr:from", NS)), "to": cell(anchor.find("xdr:to", NS)),
                          "text": text}
-                    blip = body.find(".//a:blip", NS) if k == "image" else None
-                    media = drels.get(blip.get(f"{{{NS['r']}}}embed"), (None, None))[1] if blip is not None else None
-                    if images_dir and media in names:
-                        Path(images_dir).mkdir(parents=True, exist_ok=True)
-                        f = Path(images_dir) / f"{no:02d}_{v['from'] or 'x'}{Path(media).suffix.lower()}"
-                        f.write_bytes(z.read(media))
-                        v["file"] = f"{Path(images_dir).name}/{f.name}"
                     found.append(v)
+                    # every picture under this anchor — a group can hold several; each gets its own file
+                    pics = [el for el in walk(body) if el.tag.split("}")[-1] == "pic"]
+                    for i, pic in enumerate(pics):
+                        blip = pic.find(".//a:blip", NS)
+                        media = drels.get(blip.get(f"{{{NS['r']}}}embed"), (None, None))[1] if blip is not None else None
+                        if not (images_dir and media in names):
+                            continue
+                        Path(images_dir).mkdir(parents=True, exist_ok=True)
+                        suffix = f"_{i + 1}" if len(pics) > 1 else ""
+                        f = Path(images_dir) / f"{no:02d}_{v['from'] or 'x'}{suffix}{Path(media).suffix.lower()}"
+                        f.write_bytes(z.read(media))
+                        target = v if k == "image" and len(pics) == 1 else {"kind": "image", "from": v["from"], "to": v["to"], "text": ""}
+                        target["file"] = f"{Path(images_dir).name}/{f.name}"
+                        if target is not v:
+                            found.append(target)
             # legacy VML shapes/comments drawings are ignored except as a flag
             kinds = {k for k, _ in rels(z, part).values()}
             if "vmlDrawing" in kinds and "comments" not in kinds:  # comment VML is already read as cell text

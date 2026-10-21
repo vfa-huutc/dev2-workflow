@@ -65,6 +65,9 @@ qa/<feature>/
 - **Struck-through text is removed text.** Spec dumps and diffs render it as `~~text~~` (also inside a cell or shape:
   `đến ~~3:00~~ 6:00` means 6:00). Never write a case from struck text; a change that only adds strikethrough is a deletion
   of that requirement. Cell comments appear as ` [comment: …]` — read them, they often carry the client's clarifications.
+- Change markers in dumps are **hints**, not proof: ` [red]` (red text — clients often mark new/changed parts 変更箇所 in red),
+  ` [fill FFFF00]` (yellow highlight — change or emphasis), ` (merged D59:E65)` (a label that applies to every row of the
+  range, e.g. a step-matrix heading). Version tags (`[v1.5]`, `【v1.5】`) mark rows changed in that version.
 - On-screen text, messages and error codes are always copied **verbatim from the spec**, in the spec's language — never translated.
 - Test case wording follows `qa/profile.md` "Test case style" and, when set, the example sheets in `config.testcase_reference`.
   Numbering (process/step ids) and error codes come from the spec.
