@@ -167,6 +167,16 @@ def main():
     quiet(status.main, ["run", str(other / "feature-x" / "run-20261025-0900"), "reviewed"])
     assert json.loads((other / "status.json").read_text())["waiting_on"] == "local report review"
     assert not (other / "feature-x" / "status.json").exists()
+    # the newest run is the one with the latest time in its name, not the latest mtime: copying a workspace (cp -R,
+    # unzip, a sync to another machine) rewrites mtimes, and must not send the flow back to an older run
+    w = Path(tempfile.mkdtemp())
+    old, new = w / "run-20261021-173506", w / "run-20261021-174609"
+    for r in (new, old):  # written newest first, so the older run gets the later mtime
+        r.mkdir(); (r / "results.json").write_text(json.dumps({"cases": []}))
+    os.utime(old / "results.json", (9e9, 9e9))
+    assert max([old, new], key=status.run_time) == new
+    free = w / "nightly"; free.mkdir(); (free / "results.json").write_text("{}")  # no time in the name -> mtime
+    assert status.run_time(free) == (free / "results.json").stat().st_mtime
     print("ok")
 
 

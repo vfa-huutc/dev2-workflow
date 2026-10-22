@@ -68,6 +68,15 @@ def save(p, data):
     atomic_write_json(p, data)  # creates the folder: qa-flow --code may record the ticket before the first step
 
 
+def run_time(run):
+    """When a run was made: the time in its name (run-YYYYMMDD-HHMM[SS]), which survives copying a workspace or moving it
+    to another machine; results.json's mtime only for runs named without one (engine runs named freely)."""
+    m = re.match(r"run-(\d{8})-(\d{4}(?:\d{2})?)$", run.name)
+    if m:
+        return datetime.datetime.strptime(m[1] + m[2].ljust(6, "0"), "%Y%m%d%H%M%S").timestamp()
+    return (run / "results.json").stat().st_mtime
+
+
 def feature_dir(run):
     """The feature a run belongs to: its folder (qa/<feature>/run-*), or TASK for an engine run in TASK/runs/<run>."""
     return run.parent.parent if run.parent.name == "runs" else run.parent
@@ -201,7 +210,7 @@ def facts(feature):
     analysis = f / "analysis.md"
     runs = [*f.glob("run-*"), *(f / "runs").glob("*")]  # legacy qa/<feature>/run-* and engine TASK/runs/<run>
     full = sorted((r for r in runs if (r / "results.json").exists() and not load(r / "results.json").get("only")),
-                  key=lambda r: (r / "results.json").stat().st_mtime)
+                  key=run_time)
     engine = None
     if (f / "task.json").exists():
         from workflow import Workflow
