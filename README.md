@@ -53,7 +53,7 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 | `/dev2-workflow:test-run` | fresh local DB (dev dump or migrate) → Playwright UI/API/batch (video, trace, DB, logs) → verifier |
 | `/dev2-workflow:report-deploy` | HTML report → Excel results → Cloudflare Pages (VFA, behind Access) |
 | `/dev2-workflow:spec-diff` | new spec version → changed items, impacted cases, new questions |
-| `/dev2-workflow:spec-to-code` | spec change → plan → app code on your branch → independent spec review → unit tests + the affected test cases → PR description (uncommitted) |
+| `/dev2-workflow:spec-to-code` | spec change → plan (`--plan`: approve it first; any open question always stops to ask) → app code on your branch → independent spec review → unit tests + the affected test cases → PR description (uncommitted) |
 | `/dev2-workflow:golden-check` | plugin regression: freeze a feature + a trusted manual test case sheet once, then re-run testcase-gen + audit after prompt changes and compare matched / missed / extra with the last run |
 
 Each step also runs on its own; it names the step to run first when its input is missing. Common entry points:

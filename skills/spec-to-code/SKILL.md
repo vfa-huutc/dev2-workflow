@@ -2,7 +2,7 @@
 name: spec-to-code
 description: Implement a spec change in the app code on the current branch - diff the spec (or reuse dev2's spec-diff), plan, implement, independent spec review, verify with unit tests and the affected dev2 test cases, hand off uncommitted changes with a PR description.
 disable-model-invocation: true
-argument-hint: [old-spec] [new-spec] <ticket-id> [module] [--qa [old-qa] new-qa]
+argument-hint: [old-spec] [new-spec] <ticket-id> [module] [--qa [old-qa] new-qa] [--plan]
 ---
 
 # spec-to-code
@@ -28,10 +28,18 @@ hand-off says.
 only that spec), the ticket and module hint from `status.json` (`code`, `code_module`), and the feature's
 `qa-answers-*.md`. Start with `uv run PLUGIN/scripts/status.py set qa/<feature> spec-to-code "in progress"`; the hand-off
 (step 6) ends with `… spec-to-code commit`. Resuming an unfinished run: keep the working-tree changes, make the plan
-again, and count a change already in the tree as implemented once you have checked it against the plan. Step 5's subset
+again (`<WS>/qa/<feature>/code-plan-<date>.md` if it exists), and count a change already in the tree as implemented once
+you have checked it against the plan. Step 5's subset
 run is the code's own check; qa-flow's full run for the report follows the commit.
 
-## 1. Plan (plan mode)
+## 1. Plan
+
+**Plan mode is optional.** Default: write the plan below to `<WS>/qa/<feature>/code-plan-<date>.md` (no WS → show it in
+the reply) and go on to step 2 without waiting for an approval. With `--plan`, or when the dev asks for a plan to approve,
+make it in plan mode and present it with ExitPlanMode; step 2 starts only after the dev approves.
+**Questions always stop the run** (either mode): any spec ambiguity, `pending` / `conflict` QA item, ASK finding or other
+open point → ask the dev (AskUserQuestion, a few at a time, each with the options you see) before touching the code it
+affects, and record the answers in the plan file. Never implement a guess.
 
 ### The diff
 - **WS with `qa/<feature>/spec-diff-<ver>.md` for this version** → use it: `spec/diff-<ver>.json` is the full change
@@ -67,14 +75,16 @@ Each change names its spec location (sheet!cell and `S-` id) or QA code and the 
 impact are marked as such. Name the modules whose tests cover the affected code (the module hint is a start, not the
 limit) and, with a WS, the affected test cases for step 5. Step 5 boots the checkouts in `config.start_apps`: when this
 branch is checked out elsewhere (a worktree, another clone), say in the plan that step 5 can't run here. Spec ambiguities
-go at the end as questions. Present it with ExitPlanMode.
-Done when every record of the diff and every QA item in scope is accounted for in the plan, and the dev approves it.
+go at the end as questions — ask them now (see above).
+Done when every record of the diff and every QA item in scope is accounted for in the plan, every question is answered,
+and — in plan mode only — the dev approves it.
 
 ## 2. Implement
 Before the first edit, run the planned modules' tests once and note the failures that already exist; they stay out of
-scope unless the plan covers them. Work through the approved changes in order and run the planned modules' tests after
+scope unless the plan covers them. Work through the planned changes in order and run the planned modules' tests after
 each. Implement the spec literally (formulas, validation, messages), even where it looks wrong, and report a suspected
-spec defect instead of improving on it. A change that turns out ambiguous partway → stop and ask.
+spec defect instead of improving on it. A change that turns out ambiguous partway, or anything the plan did not foresee
+(another module, a migration, a changed public API) → stop and ask, then add the answer to the plan.
 Optional, when the dev asks: run step 5 once before the first edit, so the changed behaviour shows NG first.
 Done when every planned change is implemented and the planned modules' tests pass, apart from the noted failures.
 
