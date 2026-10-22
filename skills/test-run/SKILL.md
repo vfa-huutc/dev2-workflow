@@ -7,7 +7,7 @@ description: Plan revision-bound local verification, collect evidence and indepe
 
 Read `PLUGIN/docs/conventions.md`, `PLUGIN/docs/local-workflow.md` and an available project profile. Use explicit TASK.
 Before any runner operation call engine `resume`, then
-`python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK plan --scope <affected|changed|full> [--budget-seconds N]`.
+`uv run PLUGIN/scripts/workflow_cli.py --workspace TASK plan --scope <affected|changed|full> [--budget-seconds N]`.
 The engine requires current finalized cases, exact-revision audit/assumption approvals and intact source evidence.
 Show selected/deferred IDs and budget. Save the plan; use its `selection_id`, `baseline_revision` and case revisions.
 If a gate fails, resolve that next action rather than proceeding from legacy status.json.
@@ -44,7 +44,7 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
 
 ## 4. Generate specs → `<tests.repo>/tests/e2e-playwright/specs/<feature>/<group>.pw.ts` (committed later by the dev — see tests-in-repo)
 - Use finalized `cases.gen.ts`, or generate from the finalized input:
-  `python3 -B PLUGIN/scripts/cases_ts.py <finalized-cases.json> <tests.repo>/tests/e2e-playwright/specs/<feature>/cases.gen.ts`
+  `uv run PLUGIN/scripts/cases_ts.py <finalized-cases.json> <tests.repo>/tests/e2e-playwright/specs/<feature>/cases.gen.ts`
   (finalize after every `cases.json` change, then generate from finalized input). One `test()` per non-obsolete case; title = `tc('<nnnn>').title` and each
   expectation line = `tc('<nnnn>').expected[i]` — never type ids or Expected text by hand (the collector marks any test
   whose title differs from its case as `Not test`).
@@ -96,7 +96,7 @@ the strength of its assertion. List them in `$RUN/notes.md`. A real app/spec mis
 - Write `$RUN/meta.json`: include `feature`, `round`, `dump_date`, authorized tested commit IDs, and the plan's exact
   `selection_id`, `baseline_revision`. Record measured `elapsed_seconds` (required for a budgeted run).
   (ask the dev which round: 1 = first result block, 2 = second, … as `testcase_layout.rounds` lists them).
-- `python3 -B PLUGIN/scripts/run_results.py collect $RUN <selected-cases.json> --meta $RUN/meta.json`.
+- `uv run PLUGIN/scripts/run_results.py collect $RUN <selected-cases.json> --meta $RUN/meta.json`.
   The selected input retains the finalized case semantics/revisions. The collector creates schema v2 with immutable
   case snapshots, `run_id`, `run_revision`, case/result revisions and evidence hashes. Inspect quarantine/errors;
   duplicate, unexpected or malformed entries are not successful coverage.
@@ -105,14 +105,14 @@ the strength of its assertion. List them in `$RUN/notes.md`. A real app/spec mis
 Dispatch the **expectation-verifier** agent (fresh context) with **paths only**: `$RUN/results.json`,
 `$RUN/report/evidence/`, finalized selected cases, plus what each evidence file is (table names, time zone). Do not tell
 it which cases you think pass. Give it the output path `$RUN/verdicts.json` (it writes the file itself), then apply it by script:
-`python3 -B PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts.json` — unconfirmed or unchecked OKs become `Pending`.
+`uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts.json` — unconfirmed or unchecked OKs become `Pending`.
 Verify cases selected by `execution_status: OK|Flaky`; collect deliberately leaves their current `status` Pending until
 verification. The verifier JSON must use `schema_version:2`, matching `run_id`/`run_revision`, and per case matching
 `id`/`case_revision`/`result_revision` plus `verdict` and `reason`. Never reuse an old verdict after a rerun or evidence
 change. A strict engine gate is not proof that host subagent dispatch has been tested.
 One verifier pass per run: its Pending cases stay Pending in this report (never OK without evidence); the missing
 evidence goes into the fix plan (step 7b).
-Then `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK record-run $RUN` and `resume`.
+Then `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK record-run $RUN` and `resume`.
 Late verdicts and metadata edits keep the execution's original order and cannot supersede a newer failure.
 If resume returns `reconcile_run`, inspect its `run_sync` paths/reasons: repair changed evidence or collect/verify the
 current execution, then record that directory again. Manual OK cannot bypass this gate. A stale baseline/selection
@@ -133,7 +133,7 @@ Obsolete cases → delete their tests. List the changed `tests/e2e-playwright/` 
 Expected column and commit them on their branch (do not commit unless the dev asks).
 
 ## 8. Local report and completion
-- Build the report: `python3 -B PLUGIN/scripts/run_results.py report $RUN --trace <finalized-trace.json>`
+- Build the report: `uv run PLUGIN/scripts/run_results.py report $RUN --trace <finalized-trace.json>`
 - Serve it **locally only** in the background (videos/traces need http, not file://):
   `python3 -m http.server <port> --bind 127.0.0.1 --directory $RUN/report` — pick a free port (e.g. 8780+), keep it running.
 - Open `http://127.0.0.1:<port>/` for the dev (the app's browser pane if available) and print the link.
@@ -144,7 +144,7 @@ Expected column and commit them on their branch (do not commit unless the dev as
   (Cloudflare, VFA account, behind Access) — the fix plan says what happens next. Never deploy from this skill, and
   publication never substitutes for engine completion.
 - When `next_action` is `close_local`, obtain review and call
-  `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK close --actor <human>`.
+  `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK close --actor <human>`.
   Close writes local completion HTML/summary and an Excel result export independently of publication. Show writeback
   skips/stale history and distinguish documents-only `analyze/cases` completion from verified test execution.
 

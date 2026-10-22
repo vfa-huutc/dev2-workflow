@@ -10,7 +10,7 @@ Read `PLUGIN/docs/local-workflow.md` for the engine commands. Resolve only missi
 goal (`analyze | cases | verify | change`), and mode (default `documents-only`). Show one short summary with editable
 defaults; do not repeat questions already answered in this session.
 
-**Documents-only:** `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK init <feature> --goal <goal>`.
+**Documents-only:** `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK init <feature> --goal <goal>`.
 If already initialized, use `resume`; never overwrite task state. This mode needs no project source, DB, app, browser,
 global project registry, installation or login. Prepare only requested documents and local artifacts, then return the
 engine's next action. Missing optional Python dependencies are reported, not installed automatically.
@@ -28,7 +28,7 @@ Record `git status --short` of every repo involved now; it must be the same at t
 
 ## 1. Inspect (read-only, report findings before asking anything)
 Start with **one** command over every repo involved — it answers most of the list below in seconds:
-`python3 -B PLUGIN/scripts/detect.py <repo> [<repo> …] --json WS/qa/detect.json`
+`uv run PLUGIN/scripts/detect.py <repo> [<repo> …] --json WS/qa/detect.json`
 (stack and commands, Node version sources, DB driver / ORM, AWS clients, env key names grouped by what make_env will do,
 CORS/origin keys, ports with a bind test, compose services, build tsconfig include, lint/test runners, CI steps,
 existing e2e). Then read only what it cannot tell: the auth/entry code, device guards, and the feature's own files.
@@ -65,7 +65,7 @@ still apply; do not suggest a blanket exemption merely because this plugin gener
   and run (each run deploys as a branch inside it), so Access is set up once; VFA account id is `68ade6e915535e84a24015c51b90317b`
   unless the dev says otherwise.
 - Test case Excel template: plugin default (`templates/Testcase_template.xlsx`, VFA team layout) or the client's/project's
-  own file. Own file → inspect it and write `qa/testcase-layout.json` (shape: `python3 -B PLUGIN/scripts/tc_xlsx.py layout`):
+  own file. Own file → inspect it and write `qa/testcase-layout.json` (shape: `uv run PLUGIN/scripts/tc_xlsx.py layout`):
   template sheet, header/first row, column per field, id + trace columns (pick unused columns and hide them), result
   columns per round, and the status words the sheet uses. If it has a good filled example sheet, set it as `testcase_reference`.
   Default template + non-Japanese client → `tc_xlsx.py relabel PLUGIN/templates/Testcase_template.xlsx qa/Testcase_template.xlsx --lang <docs>`

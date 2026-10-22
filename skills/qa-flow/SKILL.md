@@ -7,7 +7,7 @@ description: Resume an explicit local task through spec, Q&A, cases, independent
 
 Read `PLUGIN/docs/conventions.md` and `PLUGIN/docs/local-workflow.md`. Input: explicit TASK workspace, feature and
 goal (`analyze | cases | verify | change`). Reuse established values; missing workspace → setup in documents-only mode.
-Every engine call is `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`.
+Every engine call is `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`.
 
 Before routing, ingest all newly supplied inputs: spec changes, late or partial answers, cases edits and coverage reasons.
 Use spec-diff for changed requirements and qa-questions for answer classification; neither is limited to an earlier stage.

@@ -9,8 +9,8 @@ Use an existing Python 3.10+ environment with `openpyxl` available. The tests th
 Use one task directory per feature: `WS/qa/<feature>`. Copy the task's input documents and evidence into that directory. The CLI never searches other project repositories.
 
 ```sh
-python3 -B scripts/workflow_cli.py --workspace /absolute/mock-task init mock --goal cases
-python3 -B scripts/workflow_cli.py --workspace /absolute/mock-task resume
+uv run scripts/workflow_cli.py --workspace /absolute/mock-task init mock --goal cases
+uv run scripts/workflow_cli.py --workspace /absolute/mock-task resume
 ```
 
 `init` defaults to `--mode documents-only --goal cases`.
@@ -97,8 +97,8 @@ After any case mutation, call `finalize`; it regenerates trace, coverage, Excel 
 ```
 
 ```sh
-python3 -B scripts/workflow_cli.py --workspace /absolute/mock-task reconcile decisions.json --actor qa-reviewer
-python3 -B scripts/workflow_cli.py --workspace /absolute/mock-task finalize
+uv run scripts/workflow_cli.py --workspace /absolute/mock-task reconcile decisions.json --actor qa-reviewer
+uv run scripts/workflow_cli.py --workspace /absolute/mock-task finalize
 ```
 
 Changed/obsolete cases reconcile during finalize. Every new spec or question revision resets affected cases' pending decisions: a case updated for B does not count as reconciled for C, even if B was never finalized. Update the case after the latest input, or submit a fresh keep decision for that input and current case revision. Legacy pending changes without this binding also need an explicit decision. An active case pointing at a removed spec item is rejected. `resume` supplies the current baseline, pending reconciliation, per-case status and exact next action.
@@ -108,7 +108,7 @@ Changed/obsolete cases reconcile during finalize. Every new spec or question rev
 Approvals always name the exact baseline displayed by `resume`:
 
 ```sh
-python3 -B scripts/workflow_cli.py --workspace /absolute/mock-task approve audit --actor qa-reviewer --revision BASELINE --evidence /absolute/mock-task/audit.json
+uv run scripts/workflow_cli.py --workspace /absolute/mock-task approve audit --actor qa-reviewer --revision BASELINE --evidence /absolute/mock-task/audit.json
 ```
 
 Audit evidence must be current structured JSON:
@@ -121,7 +121,7 @@ Audit evidence must be current structured JSON:
 The author must differ from the approver. Findings must be `resolved|accepted` with a reason; an empty list means the audit found no issues. Keep unresolved findings in `audit.md` until resolved or explicitly accepted. An audit file is a review record, not evidence of code execution. Identity fields are local user assertions, not organizational authentication.
 
 ```sh
-python3 -B scripts/workflow_cli.py --workspace /absolute/mock-task plan --scope affected --budget-seconds 120
+uv run scripts/workflow_cli.py --workspace /absolute/mock-task plan --scope affected --budget-seconds 120
 ```
 
 - `full`: all active cases.
@@ -144,7 +144,7 @@ The engine does not launch a runner. A separately authorized runner supplies an 
 The verifier must inspect evidence; never produce this packet from execution status alone. Missing Expected, failed assertions and unavailable evidence cannot become verified OK. Unconfirmed verdicts remain Pending. Stale packets, changed evidence, duplicate IDs and multiple projects fail closed. Unknown/obsolete report entries are quarantined; `record-run` refuses them until resolved.
 
 ```sh
-python3 -B scripts/workflow_cli.py --workspace /absolute/mock-task record-run /absolute/mock-task/runs/mock-run
+uv run scripts/workflow_cli.py --workspace /absolute/mock-task record-run /absolute/mock-task/runs/mock-run
 ```
 
 The run must match its current selection and baseline exactly. Budget overflow is `budget_exhausted_incomplete`. Unexecuted cases remain incomplete. A newer failing run takes precedence over an earlier manual confirmation. Evidence tampering invalidates prior results on resume.

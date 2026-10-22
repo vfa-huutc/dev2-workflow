@@ -31,5 +31,5 @@ audit against the screens and code the dev names, and say so in `audit.md`.
    Empty findings are allowed when clean. Unresolved findings stay in audit.md and block an eligible audit.json; never
    label them accepted on the user's behalf. Preserve earlier reports. The auditor author and human approver differ.
 5. Show the final baseline and evidence. Only after that human approval:
-   `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK approve audit --actor <human> --revision <baseline> --evidence <audit.json>`.
+   `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK approve audit --actor <human> --revision <baseline> --evidence <audit.json>`.
    Then resume. Print **Outputs**: audit records, finalized case/trace/Excel paths, current baseline and next action.

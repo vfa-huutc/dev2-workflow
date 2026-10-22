@@ -22,7 +22,7 @@ any stage, including after audit, run or closure. Do not wait for the old qa-que
 2. **Client-language review pass**: re-read every question as a native business reader of `config.language.client`:
    natural, polite register for a client, no word order carried over from the team's language, spec terms copied
    exactly. Apply any extra rules in `qa/profile.md` (e.g. the client's politeness conventions). Fix, then:
-3. `python3 -B PLUGIN/scripts/qa_xlsx.py write qa/<feature>/qa.json qa/<feature>/QA_<feature>.xlsx --lang <language.docs joined by ,>`
+3. `uv run PLUGIN/scripts/qa_xlsx.py write qa/<feature>/qa.json qa/<feature>/QA_<feature>.xlsx --lang <language.docs joined by ,>`
 4. Each question lists the spec items it is about in `items` (`["S-01-03"]`). Ingest questions into TASK; finalize generates
    their trace links when cases exist. If the task has never had questions, `questions: []` proceeds without a client-answer
    checkpoint. Keep every previously ingested Q ID; withdrawal/supersession uses engine `retire-question` with actor,
@@ -34,8 +34,8 @@ any stage, including after audit, run or closure. Do not wait for the old qa-que
 
 ## Mode B — answers arrived
 
-1. `python3 -B PLUGIN/scripts/qa_xlsx.py read qa/<feature>/QA_<feature>.xlsx` — work on rows with status `Answered`.
-   If the client answered in their own workbook instead, read it with `python3 -B PLUGIN/scripts/spec_diff.py --dump <file>`
+1. `uv run PLUGIN/scripts/qa_xlsx.py read qa/<feature>/QA_<feature>.xlsx` — work on rows with status `Answered`.
+   If the client answered in their own workbook instead, read it with `uv run PLUGIN/scripts/spec_diff.py --dump <file>`
    (cells, comments, shapes, struck text) and copy each answer into `qa.json` against its Q id. When that Q already has an
    answer cell in `QA_<feature>.xlsx`, add `answer_update: {actor, reason}` to the question so the writer replaces the cell
    with history instead of refusing the conflict.
@@ -55,7 +55,7 @@ any stage, including after audit, run or closure. Do not wait for the old qa-que
      `Q-nnn` and link it to the same affected items/cases; do not lose the unresolved part when closing other facts.
 4. Fully resolved `confirms/contradicts` rows with current answers may become `Closed`; partial/stale answers may not.
    Human answer cells are retained. Rewrite:
-   `python3 -B PLUGIN/scripts/qa_xlsx.py write qa/<feature>/qa.json qa/<feature>/QA_<feature>.xlsx --lang <docs>`
+   `uv run PLUGIN/scripts/qa_xlsx.py write qa/<feature>/qa.json qa/<feature>/QA_<feature>.xlsx --lang <docs>`
 5. Read the writer's current statuses/revision metadata back and merge by ID into the original JSON, preserving
    `items`, `resolution` and `retirement` (not workbook columns), then ingest questions through the
    engine. If case assumption/data/expected/trace changed, ingest cases and finalize too; contradicted cases go through

@@ -8,8 +8,8 @@ The deterministic Python core tracks input revisions, approvals, case coverage, 
 skills guide the human/agent work around those gates. Read [Local workflow](docs/local-workflow.md) for commands and schemas.
 
 ```bash
-python3 -B scripts/workflow_cli.py --workspace /absolute/path/to/task init feature-name --goal cases
-python3 -B scripts/workflow_cli.py --workspace /absolute/path/to/task resume
+uv run scripts/workflow_cli.py --workspace /absolute/path/to/task init feature-name --goal cases
+uv run scripts/workflow_cli.py --workspace /absolute/path/to/task resume
 ```
 
 Use `/dev2-workflow:qa-flow <feature>` with that workspace to resume. A new spec, a late client answer or edited cases

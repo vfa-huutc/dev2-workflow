@@ -8,14 +8,14 @@ description: Generate or update test cases in the team Excel format (Testcase_te
 Read `PLUGIN/docs/conventions.md` and `qa/profile.md` ("Test case style") if supplied. Use explicit TASK and current
 spec/questions/cases snapshots; documents-only needs no runtime setup. If `config.testcase_reference` is set,
 dump it and read its example sheets so the wording matches:
-`python3 -B PLUGIN/scripts/spec_xlsx.py <config.testcase_reference> qa/<feature>/spec/ref-dump`
+`uv run PLUGIN/scripts/spec_xlsx.py <config.testcase_reference> qa/<feature>/spec/ref-dump`
 
 Inputs: current spec snapshot, `analysis.md`, `qa.json` (answers + open questions), optional project profile/common-case
 checklist (otherwise the plugin's generic checklist), finalized trace if available, existing `cases.json`
 (if any), any `spec-diff-*.md` not yet applied. `qa.json` missing → generate without it (open points become assumption cases).
 
 **Existing test cases instead of generating** (a hand-written sheet from the team or client): import them —
-`python3 -B PLUGIN/scripts/tc_xlsx.py import "<their.xlsx>" qa/<feature>/Testcase_<feature>.xlsx --sheet "<sheet>" --feature <feature> [--layout qa/testcase-layout.json] > qa/<feature>/cases.json`
+`uv run PLUGIN/scripts/tc_xlsx.py import "<their.xlsx>" qa/<feature>/Testcase_<feature>.xlsx --sheet "<sheet>" --feature <feature> [--layout qa/testcase-layout.json] > qa/<feature>/cases.json`
 (the VFA layout is the default; another layout → `qa/testcase-layout.json` as in setup). The original file is never
 touched; results go into the working copy. Then set `kind` on every case, `trace` to spec items when a spec exists,
 mark cases you cannot automate, ingest and finalize through the engine, and run coverage as information (an imported set
@@ -46,11 +46,11 @@ independent audit approval before any run is recorded.
    the top of that file. Re-run coverage afterwards (a changed limit needs its boundary trio again).
 4. Write working `qa/<feature>/cases.json`, then check coverage against the current normalized spec — fix every gap
    (add cases or justify n/a) until it exits 0:
-   `python3 -B PLUGIN/scripts/tc_xlsx.py coverage qa/<feature>/cases.json --na qa/<feature>/coverage.md --trace <current-spec.json>`.
+   `uv run PLUGIN/scripts/tc_xlsx.py coverage qa/<feature>/cases.json --na qa/<feature>/coverage.md --trace <current-spec.json>`.
    Finalize below performs the authoritative export. Custom template/layout paths must be configured relative to TASK
    at init; the engine pins their bytes and preserves the client layout. Never replace a pinned template silently.
 5. Ingest cases/questions and coverage reasons (`{"text":"<coverage.md contents>"}`) through
-   `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK ingest <kind> <input.json>`, then `finalize`.
+   `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK ingest <kind> <input.json>`, then `finalize`.
    The engine rebuilds trace links/coverage/Excel together; use the returned finalized artifact paths. This is required
    after **every** change, including audit fixes, assumption-only edits and partial regeneration. A stable ID does not
    make its previous approval/result valid after semantic changes. An impacted unchanged case requires a justified

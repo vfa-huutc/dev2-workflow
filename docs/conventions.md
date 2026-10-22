@@ -11,7 +11,7 @@ another repo, or run a real application. Honor the user's scope and secret-file 
   `attach-existing-local | managed-local` are opt-in. A missing runtime capability blocks that action only,
   not analysis/case generation. Do not auto-install missing packages; report the requirement.
 - `TASK` is an **explicit absolute task workspace** (normally `WS/qa/<feature>`). Every engine command uses
-  `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`. No implicit cwd/global project selection.
+  `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`. No implicit cwd/global project selection.
 - `init <feature> --goal <goal> --mode <mode>` creates a task; `resume` returns `next_action`, baseline revision,
   outputs, unresolved questions and case/context revisions. Show this compact decision summary at each stop.
 - `task.json`, content-addressed `snapshots/` and finalized `artifacts/<baseline_revision>/` are authoritative.
@@ -65,8 +65,9 @@ see `docs/tests-in-repo.md`.
 For an explicitly selected legacy integration, a known `~/.dev2-workflow/projects.json` mapping may suggest WS;
 confirm the task workspace rather than scanning other projects. Default WS for a new project: `<parent of the repo>/dev2-workspace/<repo-name>/`
 (must not be inside a git work tree — check with `git -C <dir> rev-parse` — else ask the dev for a location).
-Use `python3 -B PLUGIN/scripts/<name>.py …` with already available dependencies. Legacy examples using `uv run` are
-optional packaging syntax, not authorization for downloads. If a dependency is missing, stop that action and explain it.
+Use `uv run PLUGIN/scripts/<name>.py …`: every entry script declares its dependencies inline (`# /// script`), so uv
+resolves them from its cache. That syntax is packaging, not authorization for downloads: if uv would need to fetch a
+package or interpreter and the dev has not allowed that for this action, stop and explain it.
 
 ## Folder layout in WS
 

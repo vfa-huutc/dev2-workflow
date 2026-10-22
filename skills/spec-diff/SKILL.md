@@ -13,12 +13,12 @@ first analysis: run `/dev2-workflow:spec-analyze` instead. A new spec may arrive
 including after approval/run/closure; ingest it before resume and never reuse prior approval by filename or stable TC id.
 
 1. Copy the new file into `qa/<feature>/spec/` with a unique version/file name (keep prior source bytes) and dump it:
-   `python3 -B PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
+   `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
    (non-Excel specs: read old and new side by side page by page instead of steps 2–3's script).
 2. **Content diff** with `spec_diff.py` (engine by Long: rows aligned by content, strikethrough-, comment-, shape- and
    picture-aware; never diff by cell coordinate):
-   - versions side by side in one workbook: `python3 -B PLUGIN/scripts/spec_diff.py <book.xlsx> --sheets "<old sheet>" "<new sheet>" --json qa/<feature>/spec/diff-<ver>.json --trace <current-old-spec-snapshot.json>`
-   - old and new workbooks: `python3 -B PLUGIN/scripts/spec_diff.py <old.xlsx> <new.xlsx> [--sheets "<old>" "<new>"] --json … --trace …`
+   - versions side by side in one workbook: `uv run PLUGIN/scripts/spec_diff.py <book.xlsx> --sheets "<old sheet>" "<new sheet>" --json qa/<feature>/spec/diff-<ver>.json --trace <current-old-spec-snapshot.json>`
+   - old and new workbooks: `uv run PLUGIN/scripts/spec_diff.py <old.xlsx> <new.xlsx> [--sheets "<old>" "<new>"] --json … --trace …`
      (without `--sheets` it diffs every sheet and reports added / removed / **renamed** sheets by content)
    - add `--pictures` to extract changed pictures (old and new) and read them.
    Each change is annotated with matching **old sheet and cell rectangle**; sheet removals/renames are explicit records.

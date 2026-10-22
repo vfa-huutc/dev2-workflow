@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["openpyxl>=3.1"]
+# ///
 """Local workflow CLI. Python only; never dispatches a skill or starts an application."""
 import argparse
 import json
