@@ -204,7 +204,7 @@ CSS = """
 :root{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#e5e5ea;--ok:#1a7f37;--ng:#cf222e;--fl:#9a6700;--nt:#6e6e73;--pd:#8250df;--link:#0969da}
 @media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--mut:#9a9a9f;--line:#2c2c2e;--link:#6cb6ff;--ok:#3fb950;--ng:#ff7b72;--fl:#d29922;--pd:#bc8cff}}
 a{color:var(--link)}body{overflow-wrap:anywhere}table#t td:first-child{white-space:nowrap;font:12px ui-monospace,Menlo,monospace}
-table#t td:nth-child(3){white-space:nowrap}table#t td:nth-child(2){min-width:240px;width:45%}.tcw{overflow-x:auto}details pre{overflow-wrap:anywhere}.hint{color:var(--mut);font-size:12px;font-weight:400}
+table#t :is(td,th):nth-child(3){white-space:nowrap}table#t td:nth-child(2){min-width:240px;width:45%}.tcw{overflow-x:auto}details pre{overflow-wrap:anywhere}.hint{color:var(--mut);font-size:12px;font-weight:400}
 details.evd{margin:6px 0;padding:6px 10px}details.evd pre{max-height:420px}.evl{margin-top:8px}
 .tw{overflow:auto;max-height:420px}table.db{font:12px/1.4 ui-monospace,Menlo,monospace}table.db th{position:sticky;top:0;background:var(--bg)}
 body{background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,"Hiragino Sans",sans-serif;margin:0 auto;max-width:1100px;padding:16px}
@@ -219,6 +219,28 @@ pre{white-space:pre-wrap;background:rgba(127,127,127,.08);padding:8px;border-rad
 video,img{max-width:100%;max-height:600px;border:1px solid var(--line);border-radius:6px}.ev{display:flex;gap:12px;flex-wrap:wrap}
 table#t td:nth-child(4){min-width:84px}img.thumb{width:80px;max-width:none;height:120px;object-fit:cover;object-position:top;display:block}.vid{font-size:11px;color:var(--mut);white-space:nowrap}
 input{padding:6px 8px;width:100%;max-width:320px;margin-bottom:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+.bar{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.chip{border:1px solid var(--line);border-radius:999px;padding:4px 12px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
+.chip[aria-pressed=true]{border-color:var(--link);background:color-mix(in srgb,var(--link) 14%,var(--bg))}.chip:disabled{opacity:.45;cursor:default}
+"""
+
+# Status chips (several = any of them) and search (every word, anywhere in id / case / note / reason / Expected) filter
+# the table and the details together; the URL keeps the filter so a filtered link can be shared.
+# Runs right after the table, so it works while the (large) details section is still loading.
+FILTER_JS = """
+const q=document.getElementById('q'),qn=document.getElementById('qn'),chips=[...document.querySelectorAll('.chip')],picked=new Set();
+const norm=s=>s.normalize('NFKC').toLowerCase().replace(/\\s+/g,' ');
+const rows=[...document.getElementById('t').tBodies[0].rows].map(r=>({r,id:r.cells[0].textContent.trim(),s:r.dataset.s,text:norm(r.dataset.q||r.textContent)}));
+const apply=()=>{const words=norm(q.value).split(' ').filter(Boolean);let n=0;
+for(const x of rows){const show=(!picked.size||picked.has(x.s))&&words.every(w=>x.text.includes(w));x.r.hidden=!show;n+=show;
+const d=document.getElementById(x.id);if(d)d.hidden=!show}
+for(const c of chips)c.setAttribute('aria-pressed',c.dataset.s?picked.has(c.dataset.s):!picked.size);
+qn.textContent=picked.size||words.length?(n?`${n} of ${rows.length} cases`:'No case matches'):'';
+try{const u=new URL(location.href);picked.size?u.searchParams.set('status',[...picked].join(',')):u.searchParams.delete('status');
+q.value.trim()?u.searchParams.set('q',q.value.trim()):u.searchParams.delete('q');history.replaceState(history.state,'',u)}catch(e){}};
+const p=new URLSearchParams(location.search);for(const s of(p.get('status')||'').split(',').filter(Boolean))picked.add(s);if(p.has('q'))q.value=p.get('q');
+for(const c of chips)c.onclick=()=>{const s=c.dataset.s;if(!s)picked.clear();else if(picked.has(s))picked.delete(s);else picked.add(s);apply()};
+q.addEventListener('input',apply);apply();document.addEventListener('DOMContentLoaded',apply);
 """
 
 
@@ -281,6 +303,9 @@ def report(run_dir, trace_path=None):
     cases = res["cases"]
     counts = {k: sum(c["status"] == k for c in cases) for k in ("OK", "NG", "Flaky", "Pending", "Not test")}
     tiles = "".join(f"<div class=tile><span class='s {k.replace(' ', '')}'>{k}</span><b>{v}</b></div>" for k, v in counts.items())
+    chips = f"<button type=button class=chip data-s=''>All <b>{len(cases)}</b></button>" + "".join(
+        f"<button type=button class=chip data-s='{k}'{'' if v else ' disabled'}><span class='s {k.replace(' ', '')}'>{k}</span> <b>{v}</b></button>"
+        for k, v in counts.items())
     rows, details = [], []
     for c in cases:
         cls = c["status"].replace(" ", "")
@@ -290,7 +315,9 @@ def report(run_dir, trace_path=None):
         shot = next((f for f in reversed(pngs) if f.startswith("screenshot")), pngs[-1] if pngs else None)  # final screen first
         thumb = (f"<a href='#{esc(c['id'])}'><img class=thumb loading=lazy src='evidence/{quote(c['id'])}/{quote(shot)}' alt=''></a>" if shot else "") + (
             "<span class=vid>▶ video</span>" if any(f.endswith(".webm") for f in files) else "")
-        rows.append(f"<tr><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
+        # search the full note and every Expected line, not only the shortened text the table shows
+        find = " ".join(x for x in (c["id"], c["title"], c["status"], c.get("note"), c.get("reason"), *(e["text"] for e in c["expectations"])) if x)
+        rows.append(f"<tr data-s='{esc(c['status'])}' data-q='{esc(find)}'><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
                     f"<td class='s {cls}'>{esc(c['status'])}</td><td>{thumb}</td><td title='{esc(c.get('note'))}'>{esc(short(c.get('note')))}</td></tr>")
         exps = "".join(f"<li class='{'OK' if e['status'] == 'pass' else 'NG' if e['status'] == 'fail' else 'Nottest'}'>"
                        f"{esc(e['status'])}: {esc(e['text'])}</li>" for e in c["expectations"])
@@ -319,14 +346,14 @@ def report(run_dir, trace_path=None):
     plan = f"<h2>Fix plan</h2><pre>{esc(fp.read_text(encoding='utf-8'))}</pre>" if fp.exists() else ""
     commits = ", ".join(f"{k} {v}" for k, v in (res.get("commits") or {}).items())
     meta = " · ".join(x for x in (f"Round {res['round']}" if res.get("round") else "", f"DB dump {res['dump_date']}" if res.get("dump_date") else "",
-                                  commits, res.get("run", run.name)) if x)
+                                  commits, res.get("run", run.name), ", ".join(res.get("settings") or [])) if x)
     page = f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>{esc(res.get('feature', 'QA'))} report</title><style>{CSS}</style></head><body>
 <h1>{esc(res.get('feature', 'QA run'))}</h1><div class=meta>{esc(meta)}</div><div class=tiles>{tiles}</div>{cov}
-<h2>Cases</h2><input id=q placeholder="Filter id / status / text"><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
-<tbody>{''.join(rows)}</tbody></table></div>{plan}<h2>Details</h2>{''.join(details)}
-<script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows)r.hidden=!r.textContent.toLowerCase().includes(v)}}
-// only the case in focus (clicked id / summary, or the URL hash) gets the border
+<h2>Cases</h2><div class=bar><input id=q type=search autocomplete=off placeholder="Search id / case / note / expected"><span id=qn class=hint></span></div>
+<div class=chips role=group aria-label="Filter by result">{chips}</div><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table></div><script>{FILTER_JS}</script>{plan}<h2>Details</h2>{''.join(details)}
+<script>// only the case in focus (clicked id / summary, or the URL hash) gets the border
 const focusCase=d=>{{for(const x of document.querySelectorAll('details[id].focus'))x.classList.remove('focus');d&&d.classList.add('focus')}};
 const openHash=()=>{{const d=document.getElementById(decodeURIComponent(location.hash.slice(1)));if(d&&d.tagName==='DETAILS'){{d.open=true;focusCase(d);requestAnimationFrame(()=>d.scrollIntoView({{block:'start'}}))}}}};
 document.addEventListener('click',e=>{{const a=e.target.closest('a[href^="#"]');if(a){{e.preventDefault();history.pushState(null,'',a.getAttribute('href'));return openHash()}}

@@ -101,6 +101,22 @@ def main():
     assert "<pre>a,b</pre>" in page and "connectSecApp://x" in page  # text/json evidence is inline, not a download
     import re as _re
     assert all(".zip" in a for a in _re.findall(r"<a href='[^']+' download>", page))  # only traces are downloads
+    # table filters: one chip per status (disabled at 0), a search index with the full note and every Expected line,
+    # and the filter script before the details, so it works while they load
+    run3 = d / "run-3"; run3.mkdir()
+    (run3 / "results.json").write_text(json.dumps({"settings": ["retries 0"], "cases": [
+        {"id": "TC-buy-0001", "title": "TC-buy-0001 ok", "status": "OK", "note": "", "evidence": [],
+         "expectations": [{"text": "Toast 'Saved' 保存しました", "status": "pass"}]},
+        {"id": "TC-buy-0002", "title": "TC-buy-0002 ng", "status": "NG", "note": "NG: " + "x" * 200 + " tail", "evidence": [], "expectations": []}]},
+        ensure_ascii=False))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.report(run3)
+    page = (run3 / "report/index.html").read_text()
+    assert "<button type=button class=chip data-s='NG'><span class='s NG'>NG</span> <b>1</b></button>" in page
+    assert "<button type=button class=chip data-s='Flaky' disabled>" in page and "All <b>2</b>" in page
+    assert _re.search(r"<tr data-s='OK' data-q='[^']*Toast &#x27;Saved&#x27; 保存しました'>", page)
+    assert _re.search(r"<tr data-s='NG' data-q='[^']* tail'>", page) and "x" * 200 + " tail</td>" not in page  # table shows it shortened
+    assert page.index("const apply") < page.index("<h2>Details</h2>") and "retries 0" in page[:page.index("<h2>Cases")]
     # verifier verdicts are applied by script: unconfirmed and unchecked OKs become Pending
     run2 = d / "run-2"; run2.mkdir()
     (run2 / "results.json").write_text(json.dumps({"cases": [
