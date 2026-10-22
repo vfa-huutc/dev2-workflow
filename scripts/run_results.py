@@ -7,21 +7,20 @@
   uv run run_results.py report  <run_dir> [--trace trace.json]
   uv run run_results.py verdicts <run_dir> <verdicts.json>   # apply the expectation-verifier agent's output
 
-collect reads <run_dir>/pw-report*.json (a re-run pass with PW_PASS adds pw-report-<pass>.json; the newest
-result per TC wins), copies evidence to <run_dir>/report/evidence/<TC id>/,
-writes <run_dir>/results.json. Status rules:
-  passed -> OK, failed -> NG, flaky (NG then OK) -> Flaky, skipped -> Not test (reason from notTest()),
-  test title != "<TC id> <small item>" -> Not test (guards against a test carrying the wrong TC id),
-  no test for a case -> Not test, OK but an Expected line has no "EXP: <line>" step -> Not test.
-The expectation-verifier agent may then set a case to Pending (status + reason) in results.json.
+collect reads <run_dir>/pw-report*.json in natural pass order (base, rerun1, rerun2, ...),
+keeps execution history and writes results.json plus evidence. Successful executions start Pending;
+only a verdict bound to this run, case, execution and evidence revision can produce OK/Flaky.
+Recollecting unchanged inputs preserves verification. Changed inputs invalidate it.
 meta.json (optional): {"feature", "round", "dump_date", "commits": {"FE": "...", "BE": "..."}} copied into results.json.
 """
-import argparse, base64, html, json, re, shutil, subprocess, sys
+import argparse, base64, hashlib, html, json, re, shutil, subprocess, sys, uuid
 from urllib.parse import quote
 from pathlib import Path
+from contracts import atomic_write_json, case_revision, content_hash, safe_path, validate_cases
 
 TC_ID = re.compile(r"^(TC-[A-Za-z0-9_-]+?-\d{4})\b")
 STATUS = {"expected": "OK", "unexpected": "NG", "flaky": "Flaky", "skipped": "Not test"}
+SUCCESS = ("OK", "Flaky")
 MAX_BYTES = 25 * 1024 * 1024  # Cloudflare Pages per-file limit
 
 
@@ -48,6 +47,7 @@ def strip_ansi(s):
 
 def save_attachments(result, dest, prefix):
     out = []
+    used = set()
     for a in result.get("attachments", []):
         ctype = a.get("contentType", "")
         ext = {"video": ".webm", "trace": ".zip", "screenshot": ".png"}.get(a["name"]) or (
@@ -56,15 +56,20 @@ def save_attachments(result, dest, prefix):
         safe = re.sub(r"[^\w.-]+", "_", a["name"]).strip("_") or "attachment"  # names may hold s3://…/#file paths
         target = dest / f"{prefix}{safe}{ext}"
         i = 1
-        while target.exists():
+        while target.name in used or target.exists():
             target = dest / f"{prefix}{safe}-{i}{ext}"; i += 1
-        if a.get("path") and Path(a["path"]).exists():
-            shutil.copyfile(a["path"], target)
+        used.add(target.name)
+        source = safe_path(a["path"]) if a.get("path") else None
+        if source and source.is_file():
+            shutil.copyfile(source, target)
         elif "body" in a:  # an empty body is evidence too (e.g. a 0-byte output file)
             target.write_bytes(base64.b64decode(a["body"] or ""))
         else:
+            out.append({"name": a["name"], "file": None, "missing": True,
+                        "attempt": prefix.rstrip("-") or "final", "content_type": ctype, "sha256": None})
             continue
-        out.append({"name": a["name"], "file": target.name, "attempt": prefix.rstrip("-") or "final"})
+        out.append({"name": a["name"], "file": target.name, "attempt": prefix.rstrip("-") or "final",
+                    "content_type": ctype, "sha256": file_hash(target)})
     return out
 
 
@@ -82,96 +87,254 @@ def shrink(path):
     return False
 
 
+def file_hash(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def expected_lines(case):
+    value = case.get("expected", [])
+    return [x.lstrip("- ").strip() for x in value.splitlines() if x.strip()] if isinstance(value, str) else value
+
+
+def execution(case, title, test):
+    """Playwright 'expected' means the outcome was expected, not necessarily a passed assertion."""
+    attempts = test.get("results", [])
+    final = attempts[-1] if attempts else {}
+    status = STATUS.get(test.get("status"), "NG")
+    if status in SUCCESS and final.get("status") != "passed":
+        status = "NG"
+    steps = {}
+    for name, failed in step_titles(final.get("steps")):
+        steps[name] = steps.get(name, False) or failed  # a later duplicate step cannot erase a failure
+    exps = [{"text": x, "status": ("fail" if steps[f"EXP: {x}"] else "pass") if f"EXP: {x}" in steps else "not asserted"}
+            for x in expected_lines(case)]
+    missing = [e["text"] for e in exps if e["status"] == "not asserted"]
+    failed = [e["text"] for e in exps if e["status"] == "fail"]
+    reason = next((a.get("description", "") for a in test.get("annotations", []) if a["type"] == "not-test"), "skipped") if status == "Not test" else ""
+    if failed and status in SUCCESS:
+        status = "NG"
+    if status in SUCCESS and missing:
+        status, reason = "Not test", "expectation not asserted: " + " / ".join(missing)
+    wanted = f"{case['id']} {str(case.get('small', '')).strip()}".strip()
+    if title.strip() != wanted:
+        status, reason = "Not test", f"test title does not match the case (expected '{wanted}')"
+    err = strip_ansi((final.get("error") or {}).get("message", ""))
+    detail = " / ".join(l.strip() for l in err.splitlines() if re.match(r"\s*(Expected|Received)\b", l))[:300]
+    note = reason or (f"NG: {failed[0]} — {detail}" if failed and detail else f"NG: {failed[0]}" if failed
+                      else err.splitlines()[0][:200] if err else "")
+    return {"execution_status": status, "execution_reason": reason, "execution_note": note,
+            "actual": err[:2000], "expectations": exps}
+
+
+def evidence_identity(evidence):
+    # Output filenames and source locations are not evidence identity. Actual bytes are.
+    return [{k: e.get(k) for k in ("name", "attempt", "sha256", "content_type", "missing", "local_only")} for e in evidence]
+
+
+def result_revision(case):
+    keys = ("id", "title", "case_revision", "case_snapshot", "execution_status", "execution_reason", "execution_note", "actual", "expectations")
+    payload = {k: case.get(k) for k in keys}
+    payload["history"] = [{k: v for k, v in h.items() if k not in ("pass", "evidence")} |
+                          {"evidence": evidence_identity(h["evidence"])} for h in case.get("history", [])]
+    payload["evidence"] = evidence_identity(case.get("evidence", []))
+    return content_hash(payload)
+
+
+def run_revision(res):
+    return content_hash({"cases": [{"id": c["id"], "result_revision": c["result_revision"]} for c in res["cases"]],
+                         "quarantined": res.get("quarantined", []), "meta": res.get("run_metadata", {})})
+
+
+def validate_result_integrity(res, run_dir):
+    """Fail closed before consuming a saved run or applying a verifier decision."""
+    if res.get("schema_version") != 2 or not res.get("run_id") or not res.get("run_revision"):
+        raise ValueError("legacy or incomplete results; collect again before verification")
+    ids = [c["id"] for c in res["cases"]]
+    if any(not isinstance(tc, str) or not TC_ID.fullmatch(tc) for tc in ids):
+        raise ValueError("invalid case ID in results")
+    if len(ids) != len(set(ids)):
+        raise ValueError("duplicate case IDs in results")
+    if run_revision(res) != res["run_revision"]:
+        raise ValueError("run revision mismatch; collect again")
+    root = safe_path(run_dir) / "report" / "evidence"
+    for c in res["cases"]:
+        if case_revision(c["case_snapshot"]) != c["case_revision"] or result_revision(c) != c["result_revision"]:
+            raise ValueError(f"{c['id']}: result or case revision mismatch; collect again")
+        for e in c["evidence"] + [e for h in c.get("history", []) for e in h["evidence"]]:
+            if e.get("missing") or e.get("local_only"):
+                continue  # already unavailable at collection; confirmation checks this separately
+            if e.get("file") and Path(e["file"]).name != e["file"]:
+                raise ValueError(f"{c['id']}: invalid evidence filename")
+            path = safe_path(root / c["id"] / (e.get("file") or ""))
+            if not e.get("file") or not path.is_file() or file_hash(path) != e.get("sha256"):
+                raise ValueError(f"{c['id']}: evidence missing or changed; collect again")
+        verification = c.get("verification", {})
+        if c.get("status") in SUCCESS and not (
+            verification.get("verdict") == "confirmed" and verification.get("run_revision") == res["run_revision"]
+            and verification.get("result_revision") == c["result_revision"] and verification.get("case_revision") == c["case_revision"]
+            and verification.get("run_id") == res["run_id"]
+        ):
+            raise ValueError(f"{c['id']}: successful result is not verified for this revision")
+        wanted_status = c["execution_status"] if verification.get("verdict") == "confirmed" or c["execution_status"] not in SUCCESS else "Pending"
+        if c["status"] != wanted_status:
+            raise ValueError(f"{c['id']}: status does not match execution and verification")
+
+
+def update_readiness(res):
+    res["readiness"] = {"ready": bool(res["cases"]) and all(c["status"] == "OK" for c in res["cases"]) and not res.get("quarantined"),
+                        "verified": sum(c.get("verification", {}).get("verdict") == "confirmed" for c in res["cases"]),
+                        "pending": sum(c["status"] == "Pending" for c in res["cases"]),
+                        "quarantined": len(res.get("quarantined", []))}
+
+
 def collect(run_dir, cases_path, meta_path=None):
-    run = Path(run_dir)
-    latest = {}  # TC id -> (title, test) from the newest report that ran it
-    for f in sorted(run.glob("pw-report*.json"), key=lambda f: f.stat().st_mtime):
-        for title, t in tests(json.loads(f.read_text())):
-            if m := TC_ID.match(title):
-                latest[m[1]] = (title, t)
-    cases = {c["id"]: c for c in json.loads(Path(cases_path).read_text())["cases"] if not c.get("obsolete")}
+    run = safe_path(run_dir)
+    data = json.loads(safe_path(cases_path).read_text())
+    validate_cases(data, require_expected=False)
+    if any(not TC_ID.fullmatch(c["id"]) for c in data["cases"]):
+        raise ValueError("case IDs must use TC-<feature>-<four digits>")
+    # Legacy workbooks may store Expected as bullet text; enforce the same nonempty contract after normalization.
+    validate_cases({**data, "cases": [{**c, "expected": expected_lines(c)} for c in data.get("cases", [])]})
+    cases = {c["id"]: c for c in data["cases"] if not c.get("obsolete")}
+    obsolete = {c["id"] for c in data["cases"] if c.get("obsolete")}
+    histories, quarantined = {}, []
+    projects = set()
+    natural = lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p.name)]
+    reports = sorted(run.glob("pw-report*.json"), key=lambda p: (p.name != "pw-report.json", natural(p)))
+    for f in reports:
+        seen = set()
+        for title, test in tests(json.loads(f.read_text())):
+            match = TC_ID.match(title)
+            if not match:
+                continue
+            tc = match[1]
+            if tc in seen:
+                raise ValueError(f"duplicate result ID {tc} in {f.name}; multiple projects/duplicate tests are unsupported")
+            seen.add(tc)
+            projects.add(test.get("projectName") or test.get("projectId") or "default")
+            if len(projects) > 1:
+                raise ValueError("multiple Playwright projects are unsupported; collect one configured target per run")
+            if tc not in cases:
+                quarantined.append({"id": tc, "title": title, "pass": f.name, "reason": "obsolete case" if tc in obsolete else "unknown case"})
+                continue
+            histories.setdefault(tc, []).append((f.name, title, test))
+    previous = json.loads((run / "results.json").read_text()) if (run / "results.json").exists() else {}
+    meta = json.loads(safe_path(meta_path).read_text()) if meta_path else previous.get("run_metadata", {})
+    if not isinstance(meta, dict):
+        raise ValueError("run metadata must be an object")
+    pinned = previous.get("run_metadata") if isinstance(previous.get("run_metadata"), dict) else {}
+    for key in ("selection_id", "baseline_revision"):
+        if key in pinned and pinned[key] != meta.get(key):
+            raise ValueError(f"{key} is pinned at the first collection of this run directory; collect another selection in a new run directory")
     ev_root = run / "report" / "evidence"
     ev_root.mkdir(parents=True, exist_ok=True)
-    out = {}
-    for tc, (title, t) in latest.items():
-        results = t.get("results", [])
-        final = results[-1] if results else {}
-        status = STATUS.get(t["status"], "NG")
+    out = []
+    for tc, case in cases.items():
+        records, history = histories.get(tc, []), []
         dest = ev_root / tc
         dest.mkdir(exist_ok=True)
-        evidence = []
-        if status == "Flaky" and len(results) > 1:
-            evidence += save_attachments(results[0], dest, "attempt1-")
-        evidence += save_attachments(final, dest, "")
-        for e in evidence:
-            if not shrink(dest / e["file"]):
-                (dest / e["file"]).unlink()
-                e["file"], e["local_only"] = None, True
-        steps = dict(step_titles(final.get("steps")))
-        expected = cases.get(tc, {}).get("expected", [])
-        if isinstance(expected, str):
-            expected = [x.lstrip("- ").strip() for x in expected.split("\n") if x.strip()]
-        exps = [{"text": x, "status": ("fail" if steps[f"EXP: {x}"] else "pass") if f"EXP: {x}" in steps else "not asserted"}
-                for x in expected]
-        reason = ""
-        if status == "Not test":
-            reason = next((a.get("description", "") for a in t.get("annotations", []) if a["type"] == "not-test"), "skipped")
-        missing = [e["text"] for e in exps if e["status"] == "not asserted"]
-        small = str(cases.get(tc, {}).get("small", "")).strip()
-        if small and title.strip() != f"{tc} {small}":  # wrong TC id on a test = its result belongs to another case
-            status, reason = "Not test", f"test title does not match the case (expected '{tc} {small}')"
-        if status == "OK" and missing:
-            status, reason = "Not test", "expectation not asserted: " + " / ".join(missing)
-        err = strip_ansi((final.get("error") or {}).get("message", ""))
-        failed = [e["text"] for e in exps if e["status"] == "fail"]
-        detail = " / ".join(l.strip() for l in err.splitlines() if re.match(r"\s*(Expected|Received)\b", l))[:300]
-        out[tc] = {"id": tc, "title": title, "status": status, "reason": reason, "actual": err[:2000],
-                   "expectations": exps, "evidence": evidence,
-                   "note": reason or (f"NG: {failed[0]} — {detail}" if failed and detail else f"NG: {failed[0]}" if failed
-                                      else err.splitlines()[0][:200] if err else "")}
-    for tc, c in cases.items():
-        out.setdefault(tc, {"id": tc, "title": c.get("small", ""), "status": "Not test", "reason": "no automated test",
-                            "actual": "", "expectations": [], "evidence": [], "note": "no automated test"})
-    meta = json.loads(Path(meta_path).read_text()) if meta_path else {}
-    order = list(cases) + [k for k in out if k not in cases]
-    res = {**meta, "cases": [out[k] for k in order]}
-    (run / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
-    counts = {}
-    for c in res["cases"]:
-        counts[c["status"]] = counts.get(c["status"], 0) + 1
-    print(json.dumps(counts))
+        for file in dest.iterdir():
+            if file.is_file():
+                file.unlink()  # this directory contains only collector-managed copies
+        current = {"execution_status": "Not test", "execution_reason": "no automated test", "execution_note": "no automated test",
+                   "actual": "", "expectations": [{"text": x, "status": "not asserted"} for x in expected_lines(case)]}
+        title, evidence = f"{tc} {str(case.get('small', '')).strip()}".strip(), []
+        for pi, (name, title, test) in enumerate(records):
+            current = execution(case, title, test)
+            all_evidence, attempts = [], []
+            results = test.get("results", [])
+            latest = pi == len(records) - 1
+            for ai, attempt in enumerate(results):
+                prefix = ("" if latest else f"pass{pi + 1}-") + ("" if ai == len(results) - 1 else f"attempt{ai + 1}-")
+                copied = save_attachments(attempt, dest, prefix)
+                for e in copied:
+                    if e.get("file") and not shrink(dest / e["file"]):
+                        (dest / e["file"]).unlink()
+                        e["file"], e["local_only"] = None, True
+                    elif e.get("file"):
+                        e["sha256"] = file_hash(dest / e["file"])
+                all_evidence += copied
+                attempts.append({"status": attempt.get("status"), "error": attempt.get("error"),
+                                 "errors": attempt.get("errors", []), "steps": list(step_titles(attempt.get("steps")))})
+            history.append({"pass": name, "title": title, "status": current["execution_status"], "reason": current["execution_reason"],
+                            "expected_status": test.get("expectedStatus", "passed"), "project": test.get("projectName") or test.get("projectId") or "default",
+                            "reported_status": test.get("status"), "attempts": attempts, "evidence": all_evidence})
+            evidence = all_evidence
+        c = {"id": tc, "title": title, **current, "status": current["execution_status"],
+             "reason": current["execution_reason"], "note": current["execution_note"], "evidence": evidence, "history": history,
+             "case_snapshot": case, "case_revision": case_revision(case), "verification": {"verdict": "not_checked"}}
+        c["result_revision"] = result_revision(c)
+        if c["execution_status"] in SUCCESS:
+            c.update(status="Pending", reason="verifier: not checked", note="verifier: not checked")
+        out.append(c)
+    res = {**meta, "schema_version": 2, "run_id": previous.get("run_id") or str(uuid.uuid4()),
+           "run_metadata": meta, "cases": out, "quarantined": quarantined}
+    res["run_revision"] = run_revision(res)
+    old = {c["id"]: c for c in previous.get("cases", [])}
+    if previous.get("run_revision") == res["run_revision"]:
+        for c in out:
+            prior = old.get(c["id"], {})
+            v = prior.get("verification", {})
+            if c["execution_status"] in SUCCESS and all(v.get(k) == expected for k, expected in (
+                ("run_id", res["run_id"]), ("run_revision", res["run_revision"]),
+                ("case_revision", c["case_revision"]), ("result_revision", c["result_revision"]))):
+                for key in ("verification", "verified", "status", "reason", "note"):
+                    if key in prior:
+                        c[key] = prior[key]
+        if "verifier" in previous:
+            res["verifier"] = previous["verifier"]
+    update_readiness(res)
+    atomic_write_json(run / "results.json", res)
+    print(json.dumps({s: sum(c["status"] == s for c in out) for s in ("OK", "NG", "Flaky", "Pending", "Not test")}))
     print(f"results:  {(run / 'results.json').resolve()}")
     print(f"evidence: {ev_root.resolve()}/<TC id>/")
 
 
 def verdicts(run_dir, verdicts_path):
-    """Apply {"cases":[{"id","verdict","reason"}]} from the expectation-verifier agent: unconfirmed OK/Flaky -> Pending.
-    Deterministic on purpose — the session that ran the tests never edits verdicts by hand."""
-    run = Path(run_dir)
+    """Apply schema-v2 verdicts only to the exact run, case, execution and evidence reviewed."""
+    run = safe_path(run_dir)
     res = json.loads((run / "results.json").read_text())
-    text = Path(verdicts_path).read_text()
-    data = json.loads(text[text.index("{"): text.rindex("}") + 1])  # tolerate prose around the JSON
-    by_id = {v["id"]: v for v in data["cases"]}
-    checked = changed = 0
-    missing = []
-    for c in res["cases"]:
-        if c["status"] not in ("OK", "Flaky"):
-            continue
-        v = by_id.get(c["id"])
-        if v is None:
-            missing.append(c["id"]); continue
-        checked += 1
+    validate_result_integrity(res, run)
+    text = safe_path(verdicts_path).read_text()
+    data = json.loads(text[text.index("{"): text.rindex("}") + 1])
+    if not isinstance(data, dict) or not isinstance(data.get("cases"), list):
+        raise ValueError("verdict cases must be an array")
+    for key in ("schema_version", "run_id", "run_revision"):
+        if data.get(key) != res.get(key):
+            raise ValueError(f"verdict {key} mismatch; request verification for the current run revision")
+    by_id = {}
+    eligible = {c["id"]: c for c in res["cases"] if c["execution_status"] in SUCCESS}
+    for v in data.get("cases", []):
+        tc = v.get("id")
+        if tc in by_id or tc not in eligible:
+            raise ValueError(f"duplicate, unknown or non-successful verdict case: {tc}")
+        c = eligible[tc]
+        if any(v.get(key) != c[key] for key in ("case_revision", "result_revision")):
+            raise ValueError(f"{tc}: stale verdict case/result revision")
+        if v.get("verdict") not in ("confirmed", "unconfirmed") or not isinstance(v.get("reason"), str):
+            raise ValueError(f"{tc}: invalid verdict or reason")
+        if v["verdict"] == "confirmed" and (not c["evidence"] or any(not e.get("file") for e in c["evidence"])):
+            raise ValueError(f"{tc}: cannot confirm absent evidence")
+        by_id[tc] = v
+    for tc, c in eligible.items():
+        v = by_id.get(tc, {"verdict": "not_checked", "reason": "not checked"})
+        c["verification"] = {**v, "run_id": res["run_id"], "run_revision": res["run_revision"],
+                             "case_revision": c["case_revision"], "result_revision": c["result_revision"]}
         c["verified"] = v["verdict"]
-        if v["verdict"] != "confirmed":
-            c["status"], c["reason"] = "Pending", f"verifier: {v.get('reason', '')}"
-            c["note"] = c["reason"][:300]
-            changed += 1
-    for c in res["cases"]:  # an OK the verifier never looked at is not trusted either
-        if c["id"] in missing:
-            c["status"], c["reason"], c["note"] = "Pending", "verifier: not checked", "verifier: not checked"
-    res["verifier"] = {"checked": checked, "pending": changed + len(missing), "file": str(Path(verdicts_path).resolve())}
-    (run / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
-    print(json.dumps({"checked": checked, "to_pending": changed, "not_checked": missing}))
+        if v["verdict"] == "confirmed":
+            c.update(status=c["execution_status"], reason=c["execution_reason"], note=c["execution_note"])
+        else:
+            reason = f"verifier: {v['reason']}"
+            c.update(status="Pending", reason=reason, note=reason[:300])
+    res["verifier"] = {"checked": len(by_id), "pending": sum(c["status"] == "Pending" for c in eligible.values()),
+                       "file": str(Path(verdicts_path).resolve()), "run_revision": res["run_revision"]}
+    update_readiness(res)
+    atomic_write_json(run / "results.json", res)
+    print(json.dumps(res["verifier"]))
     print(f"results:  {(run / 'results.json').resolve()}")
 
 
@@ -225,7 +388,8 @@ def evidence_html(tc, ev, root=None):
     for e in ev:
         label = f"{e['name']} ({e['attempt']})"
         if not e.get("file"):
-            links.append(f"<span>{esc(label)}: too large, kept locally</span>"); continue
+            detail = "evidence missing" if e.get("missing") else "too large, kept locally"
+            links.append(f"<span>{esc(label)}: {detail}</span>"); continue
         src = f"evidence/{quote(tc)}/{quote(e['file'])}"
         path = root / "evidence" / tc / e["file"] if root else None
         if e["file"].endswith(".webm"):
@@ -253,6 +417,18 @@ def evidence_html(tc, ev, root=None):
 def report(run_dir, trace_path=None):
     run = Path(run_dir)
     res = json.loads((run / "results.json").read_text())
+    integrity_error = ""
+    try:
+        validate_result_integrity(res, run)
+    except (ValueError, KeyError) as exc:
+        integrity_error = str(exc)
+        for c in res["cases"]:
+            if c.get("execution_status", c["status"]) in SUCCESS:
+                c.update(status="Pending", reason=f"integrity: {integrity_error}", note=f"integrity: {integrity_error}",
+                         verified="invalidated", verification={"verdict": "invalidated", "reason": integrity_error})
+        res["integrity_error"] = integrity_error
+        update_readiness(res)
+        atomic_write_json(run / "results.json", res)
     cases = res["cases"]
     counts = {k: sum(c["status"] == k for c in cases) for k in ("OK", "NG", "Flaky", "Pending", "Not test")}
     tiles = "".join(f"<div class=tile><span class='s {k.replace(' ', '')}'>{k}</span><b>{v}</b></div>" for k, v in counts.items())
@@ -264,39 +440,64 @@ def report(run_dir, trace_path=None):
         shot = next((f for f in reversed(files) if f.endswith(".png") and not f.startswith("attempt1-")), None)
         thumb = (f"<a href='#{esc(c['id'])}'><img class=thumb loading=lazy src='evidence/{quote(c['id'])}/{quote(shot)}' alt=''></a>" if shot else "") + (
             "<span class=vid>▶ video</span>" if any(f.endswith(".webm") for f in files) else "")
-        rows.append(f"<tr><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
+        rows.append(f"<tr data-case='{esc(c['id'])}'><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
                     f"<td class='s {cls}'>{esc(c['status'])}</td><td>{thumb}</td><td title='{esc(c.get('note'))}'>{esc(short(c.get('note')))}</td></tr>")
         exps = "".join(f"<li class='{'OK' if e['status'] == 'pass' else 'NG' if e['status'] == 'fail' else 'Nottest'}'>"
                        f"{esc(e['status'])}: {esc(e['text'])}</li>" for e in c["expectations"])
+        history = ""
+        if c.get("history"):
+            passes = "".join(f"<li>{esc(h['pass'])}: {esc(h['status'])} — "
+                             f"{esc(' → '.join(str(a.get('status', '?')) for a in h['attempts']))}"
+                             f"{evidence_html(c['id'], h['evidence'], run / 'report') if hi < len(c['history']) - 1 else ''}</li>"
+                             for hi, h in enumerate(c["history"]))
+            history = f"<h4>Execution history</h4><ol>{passes}</ol>"
+        verification = c.get("verification", {}).get("verdict", "not checked")
         details.append(f"<details id='{esc(c['id'])}'{' open' if c['status'] in ('NG', 'Flaky') else ''}><summary><span class='s {cls}'>{esc(c['status'])}</span> "
                        f"{esc(c['id'])} — {esc(c['title'].removeprefix(c['id']).strip())}</summary><h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
+                       + f"<p>Execution: {esc(c.get('execution_status', 'legacy'))} · Verification: {esc(verification)}</p>"
                        + (f"<h4>Reason</h4><p>{esc(c['reason'])}</p>" if c.get("reason") else "")
                        + (f"<h4>Actual</h4><pre>{esc(c['actual'])}</pre>" if c.get("actual") else "")
-                       + f"<h4>Evidence</h4>{evidence_html(c['id'], c['evidence'], run / 'report')}</details>")
+                       + history + f"<h4>Evidence</h4>{evidence_html(c['id'], c['evidence'], run / 'report')}</details>")
     cov = ""
     if trace_path and Path(trace_path).exists():
         items = json.loads(Path(trace_path).read_text())["items"]
         by_id = {c["id"]: c for c in cases}
         no_tc = [i for i in items if not i.get("tc")]
+        dangling = [i for i in items if any(t not in by_id for t in i.get("tc", []))]
+        covered = [i for i in items if i.get("tc") and all(t in by_id for t in i["tc"])]
         all_nt = [i for i in items if i.get("tc") and all(by_id.get(t, {}).get("status", "Not test") == "Not test" for t in i["tc"])]
         assumed = [i for i in items if i.get("assumption_only")]
         li = lambda xs: "".join(f"<li>{esc(i['id'])} {esc(i.get('title'))}</li>" for i in xs) or "<li>none</li>"
-        cov = (f"<h2>Spec coverage</h2><p>{len(items) - len(no_tc)}/{len(items)} spec items have test cases.</p>"
+        cov = (f"<h2>Spec coverage</h2><p>{len(covered)}/{len(items)} spec items have valid test cases.</p>"
                f"<details><summary>No test case ({len(no_tc)})</summary><ul>{li(no_tc)}</ul></details>"
+               f"<details><summary>Unknown case references ({len(dangling)})</summary><ul>{li(dangling)}</ul></details>"
                f"<details><summary>Covered only by assumption-based cases ({len(assumed)})</summary><ul>{li(assumed)}</ul></details>"
                f"<details><summary>All cases Not test ({len(all_nt)})</summary><ul>{li(all_nt)}</ul></details>")
     commits = ", ".join(f"{k} {v}" for k, v in (res.get("commits") or {}).items())
     meta = " · ".join(x for x in (f"Round {res['round']}" if res.get("round") else "", f"DB dump {res['dump_date']}" if res.get("dump_date") else "",
                                   commits, res.get("run", run.name)) if x)
+    ready = res.get("readiness", {})
+    readiness = (f"<p><b>{'All cases verified OK' if ready.get('ready') and not integrity_error else 'Review required'}</b> · "
+                 f"Verified: {ready.get('verified', 0)}/{len(cases)} · Pending: {counts['Pending']} · "
+                 f"Quarantined: {len(res.get('quarantined', []))}</p>"
+                 f"<p class=hint>Run: {esc(res.get('run_id', 'legacy'))} · Revision: {esc(res.get('run_revision', 'unbound'))}</p>")
+    if integrity_error:
+        readiness += f"<p class=NG>Verification invalidated: {esc(integrity_error)}</p>"
+    if res.get("quarantined"):
+        readiness += "<details><summary>Quarantined reports</summary><ul>" + "".join(
+            f"<li>{esc(q['id'])}: {esc(q['reason'])} ({esc(q['pass'])})</li>" for q in res["quarantined"]) + "</ul></details>"
+    notes = run / "notes.md"
+    if notes.is_file():
+        readiness += f"<details><summary>Script fix notes</summary><pre>{esc(notes.read_text())}</pre></details>"
     page = f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>{esc(res.get('feature', 'QA'))} report</title><style>{CSS}</style></head><body>
-<h1>{esc(res.get('feature', 'QA run'))}</h1><div class=meta>{esc(meta)}</div><div class=tiles>{tiles}</div>{cov}
+<h1>{esc(res.get('feature', 'QA run'))}</h1><div class=meta>{esc(meta)}</div>{readiness}<div class=tiles>{tiles}</div>{cov}
 <h2>Cases</h2><input id=q placeholder="Filter id / status / text"><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div><h2>Details</h2>{''.join(details)}
-<script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows)r.hidden=!r.textContent.toLowerCase().includes(v)}}
+<script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows){{const d=document.getElementById(r.dataset.case);const hit=(r.textContent+' '+(d?.textContent||'')).toLowerCase().includes(v);r.hidden=!hit;if(d)d.hidden=!hit}}}}
 // only the case in focus (clicked id / summary, or the URL hash) gets the border
 const focusCase=d=>{{for(const x of document.querySelectorAll('details[id].focus'))x.classList.remove('focus');d&&d.classList.add('focus')}};
-const openHash=()=>{{const d=document.getElementById(decodeURIComponent(location.hash.slice(1)));if(d&&d.tagName==='DETAILS'){{d.open=true;focusCase(d);requestAnimationFrame(()=>d.scrollIntoView({{block:'start'}}))}}}};
+const openHash=()=>{{const d=document.getElementById(decodeURIComponent(location.hash.slice(1)));if(d&&d.tagName==='DETAILS'){{q.value='';q.oninput();d.open=true;focusCase(d);requestAnimationFrame(()=>d.scrollIntoView({{block:'start'}}))}}}};
 document.addEventListener('click',e=>{{const a=e.target.closest('a[href^="#"]');if(a){{e.preventDefault();history.pushState(null,'',a.getAttribute('href'));return openHash()}}
 const d=e.target.closest('details[id]');if(d)focusCase(d)}});
 addEventListener('popstate',openHash);openHash()</script>

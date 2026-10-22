@@ -1,16 +1,72 @@
 # dev2-workflow conventions (read by every skill)
 
 `PLUGIN` = the plugin root (two directories above any skill's base directory).
+Read `PLUGIN/docs/local-workflow.md` for the current CLI and payload contracts. Skills orchestrate work; the core enforces
+state and artifact gates. Merely reading or invoking a skill is not permission to install, log in, start a service, use
+another repo, or run a real application. Honor the user's scope and secret-file policy.
+
+## Current task contract
+
+- Default mode: `documents-only`; goals: `analyze | cases | verify | change`. Runtime modes
+  `attach-existing-local | managed-local` are opt-in. A missing runtime capability blocks that action only,
+  not analysis/case generation. Do not auto-install missing packages; report the requirement.
+- `TASK` is an **explicit absolute task workspace** (normally `WS/qa/<feature>`). Every engine command uses
+  `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`. No implicit cwd/global project selection.
+- `init <feature> --goal <goal> --mode <mode>` creates a task; `resume` returns `next_action`, baseline revision,
+  outputs, unresolved questions and case/context revisions. Show this compact decision summary at each stop.
+- `task.json`, content-addressed `snapshots/` and finalized `artifacts/<baseline_revision>/` are authoritative.
+  Legacy `status.json` may be a display/export only: never use it to authorize a run or carry approval forward.
+- Ingest new spec, late/partial answers and edited cases **at any state**, before routing. Partial answers stay unresolved;
+  a task that has never had questions can proceed without that checkpoint. Retain every existing question ID; use
+  `retire-question` with an exact baseline, actor and reason to withdraw/supersede, and `reinstate-question` to reopen.
+  Assumption flags still need approval.
+  Ingest changes invalidates readiness; use `resume` afterwards. Each new input revision requires current case edits or
+  a new keep decision, even when an intermediate spec was never finalized.
+- After **every** cases mutation, including audit fixes and assumption changes: ingest cases and questions as needed,
+  ingest coverage as `{"text":"…n/a reasons…"}`, then `finalize`. It validates IDs/links/coverage and regenerates trace
+  and Excel in a revision-specific artifact folder. Do not hand-edit that output or update only Excel.
+- Spec input identifies the selected version and lists copied source/dump/image files in `sources` as TASK-relative
+  paths. Ingest pins each file's content hash; those files must be inside TASK. Audit resolves the current `inputs.spec`
+  snapshot, never a hardcoded dump or whichever filename sorts last. Source drift requires re-ingestion before approval,
+  finalize, run acceptance or closure. Normalized items remain hashed even if `sources` is omitted; do not describe that
+  weaker input as byte-verified against an original file. Unresolved formulas/missing visuals remain explicit limitations.
+- Approval: `approve <analysis|audit|assumptions> --actor <human> --revision <baseline_revision>`; audit additionally
+  requires `--evidence <audit.json>`. Approval is for the displayed revision only. A changed baseline needs a new decision.
+  Audit JSON has `schema_version:1`, `baseline_revision`, `source_spec_revision`, an independent `author`, and
+  `findings:[{"disposition":"resolved|accepted","reason":"…"}]`. Keep detailed Markdown alongside it if useful.
+- Before any authorized runner: `plan --scope <affected|changed|full> [--budget-seconds N]`; use its selected IDs and
+  `selection_id`, `baseline_revision`, case revisions exactly. Unknown impact expands regression; no silent omissions.
+- After collection and independent v2 verdicts, `record-run <run_dir>` validates provenance/evidence. Budget exhaustion
+  is incomplete. `close --actor <human>` is a **local** gate; exports/results do not depend on publication. See
+  `local-workflow.md` for impact, triage, proposal/review, retest and manual evidence intake.
+  Verdict/metadata-only updates preserve execution order. Changed local execution/evidence yields `reconcile_run`;
+  inspect/repair and record again before proceeding. Never use manual OK to conceal an unreconciled run.
+- Impact uses an explicitly supplied module/dependency map with local evidence; it is not an automatic scan of source
+  repositories. Unknown mappings remain visible and expand the selection rather than implying complete impact coverage.
+  Patch review binds a retest of primary, downstream and smoke cases; old downstream OK cannot close an issue.
+  A changed baseline needs new proposal/patch reviews and retest. Removed primary cases use explicit `retire-issue`;
+  obsolete smoke selection uses `configure-selection`. Both record actor/reason/revision; neither silently drops work.
+  With every case obsolete, `review_retired_scope` requires `approve no-cases` and exact-baseline scope evidence before
+  closure. Delivery explicitly states no applicable cases and no test execution claim; it is not a successful test run.
+- `_dev2_meta` preserves Excel revision/history without client-column changes. Stale results retain human cells and
+  comments; raw workbook COUNTIF totals are not proof of current passes. Changed Q&A content keeps answers visible as
+  `Needs reconfirmation`; `reconfirmed_revision` must match before an old answer can close the new question.
+  Q&A hashes use canonical multilingual fields, not Excel display text. Preserve non-column fields (`items`,
+  `resolution`, `retirement`) by merging reader output into the original JSON by ID.
+
+## Legacy project integration paths
+
 Project-specific knowledge lives in the project (`qa/profile.md`, helpers), never in the plugin's skills.
 Reusable client patterns live in `$PLUGIN/profiles/<name>/`.
 `WS` = the project's **workspace**, a folder **outside every git repo** that holds dev2-workflow files for one project
 (config, profile, env, local stack, per-feature outputs, runs). The only thing written into a project repo is the
 Playwright test package `<config.tests.repo>/<config.tests.dir>/` (default `tests/e2e-playwright/`), committed with the code —
 see `docs/tests-in-repo.md`.
-Resolve WS: look up the current repo's absolute path in `~/.dev2-workflow/projects.json` (`{"<repo path>": "<WS path>"}`);
-no entry → run `/dev2-workflow:setup`. Default WS for a new project: `<parent of the repo>/dev2-workspace/<repo-name>/`
+For an explicitly selected legacy integration, a known `~/.dev2-workflow/projects.json` mapping may suggest WS;
+confirm the task workspace rather than scanning other projects. Default WS for a new project: `<parent of the repo>/dev2-workspace/<repo-name>/`
 (must not be inside a git work tree — check with `git -C <dir> rev-parse` — else ask the dev for a location).
-Run Python scripts with `uv run $PLUGIN/scripts/<name>.py …` (uv installs openpyxl on the fly).
+Use `python3 -B PLUGIN/scripts/<name>.py …` with already available dependencies. Legacy examples using `uv run` are
+optional packaging syntax, not authorization for downloads. If a dependency is missing, stop that action and explain it.
 
 ## Folder layout in WS
 
@@ -25,7 +81,10 @@ qa/e2e.env                       # env for the repo's tests/e2e-playwright/ test
 # in the project repo (committed): <tests.repo>/<tests.dir>/ = tests/e2e-playwright/
 #   package.json · playwright.config.ts · e2e.config.json (browser) · helpers/ · specs/<feature>/*.pw.ts
 qa/<feature>/
-  status.json                    # {"step": "...", "waiting_on": "...", "since": "ISO date", "notes": "..."}
+  status.json                    # optional legacy display; never an approval source
+  task.json                      # current engine state; explicit TASK root
+  snapshots/                     # versioned canonical input snapshots
+  artifacts/                     # finalized per-baseline cases, trace, Excel, Q&A and TS titles
   spec/                          # input spec copy; spec/images/ = screenshots from the dev
   spec/dump/                     # spec_xlsx.py output: index.json, sheets/*.txt (row lines + shapes/pictures), images/
   analysis.md
@@ -86,29 +145,18 @@ work (that session's context is heavy and biased toward what it just wrote):
 - test case audit → `testcase-auditor` agent (`/dev2-workflow:testcase-audit`);
 - evidence check of automated results → `expectation-verifier` agent (`/dev2-workflow:test-run` step 7).
 Rules: dispatch with **file paths only** (spec dumps, cases, evidence folders) — no summaries, opinions or expected
-answers from the main session; save the agent's output to a file (`audit.md`, `<run>/verdicts.json`); apply it with a
+answers from the main session; provide source paths and exact machine identifiers, not proposed verdicts. Save the agent's
+output to a file (`audit.json` plus optional `audit.md`, `<run>/verdicts.json`); apply it with a
 script (`run_results.py verdicts`) or as listed fixes the dev approves — never re-judge or hand-edit the verdicts.
 If the agent cannot be dispatched (no agent tool / it fails), stop and tell the dev; do not review inline instead.
+Do not claim dispatch compatibility or independence was tested merely because the host loaded the skill. Runtime
+verdicts must use schema v2 with matching run, case and result revisions; see `agents/expectation-verifier.md`.
 
 ## User rules written for code changes
 
-Devs often have global rules or skills such as "after any code change run the full test suite / lint / build", "TDD first",
-"request a code review", or "verify before completion". They are written for **application code**. dev2-workflow never
-changes application code: it writes only WS files (outside git) and `tests/e2e-playwright/`. So:
-- for WS files (config, env, scripts, JSON, Excel, reports), run only the checks the current skill lists;
-- for `tests/e2e-playwright/`, the check is the skill's own Playwright run and its tooling check (tests-in-repo rule 3) —
-  not the app's unit/e2e suite, lint or build;
-- a rule that still clearly applies (it names this plugin, WS or `tests/e2e-playwright`, or the dev asks for it) → follow it;
-- unsure → ask the dev once per session ("your rule X asks for Y; skip it for dev2-workflow files?") and remember the answer
-  for the session. Never skip a rule silently, and never skip this plugin's own checkpoints or independent reviews.
-A hook in the dev's settings runs whatever the skill says; if one slows every step (e.g. full tests on each edit), tell the
-dev once and suggest narrowing its matcher or adding the note below.
-
-For a durable skip, the dev can add this to `~/.claude/CLAUDE.md` (setup offers it once; the dev adds it themself):
-```
-- dev2-workflow files (the workspace in ~/.dev2-workflow/projects.json and tests/e2e-playwright/) are not app code:
-  my code-change rules (full test run, lint, build, TDD, code review) do not apply to them.
-```
+User/repository rules keep their authority. Run the checks that apply to the actual changed files; this plugin does not
+grant a blanket exemption for test code or workspace scripts. If applicability is unclear, ask once with the exact rule
+and honor an existing answer. Never silently skip a required check or expand mock-only authorization to a real build/run.
 
 ## Reporting outputs
 
@@ -127,8 +175,9 @@ The scripts already print absolute paths — copy them from their output, never 
 
 - Never write into a project repo except `tests.dir` (`tests/e2e-playwright/`). Files the app regenerates at runtime (e.g. Nest `graphql.schema.ts`) are restored by the
   workspace start script; `git status` of every repo in `config.repos` must be identical before and after a run.
-- Local env must define **every** key of the project's real `.env*` files (unknown ones neutralised), disable notification
-  channels, and route any internet HTTP to a dead proxy (`HTTP(S)_PROXY=http://127.0.0.1:9`, `NO_PROXY` = local hosts).
+- Never inspect secret files or dump environment values. For an authorized legacy runtime, obtain required variable names
+  from approved example/schema files or redacted user input; local credentials and stubs remain user-controlled.
+  Proxy variables alone do not establish isolation; unsupported external calls block the runner.
 
 - Never invent behaviour not in the spec: if unsure, write a question and mark dependent cases `assumption: true`.
 - Never mark OK without an asserted expectation and evidence.

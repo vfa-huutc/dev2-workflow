@@ -5,19 +5,23 @@ description: Compare a new spec version against the previous one for a feature, 
 
 # spec-diff
 
-Read `PLUGIN/docs/conventions.md` and `qa/profile.md` first. Resolve WS (conventions); all paths are inside WS.
+Read `PLUGIN/docs/conventions.md` and an available `qa/profile.md`. Resolve WS/TASK explicitly; source copies stay inside TASK.
 
-Input: feature slug, new spec file, and which sheet replaces which (e.g. `…_v1.4` → `…_v1.5`; ask if unclear).
+Input: feature slug, explicit TASK, new spec file, and which sheet replaces which (e.g. `…_v1.4` → `…_v1.5`; ask if unclear).
+Resolve the old spec and source paths from TASK's current `inputs.spec` snapshot. A new spec may arrive at any stage,
+including after approval/run/closure; ingest it before resume and never reuse prior approval by filename or stable TC id.
 
-1. Copy the new file into `qa/<feature>/spec/` and dump it:
-   `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
+1. Copy the new file into `qa/<feature>/spec/` with a unique version/file name (keep prior source bytes) and dump it:
+   `python3 -B PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
    (non-Excel specs: read old and new side by side page by page instead of steps 2–3's script).
 2. **Content diff** with `spec_diff.py` (engine by Long: rows aligned by content, strikethrough-, comment-, shape- and
    picture-aware; never diff by cell coordinate):
-   - versions side by side in one workbook: `uv run PLUGIN/scripts/spec_diff.py <book.xlsx> --sheets "<old sheet>" "<new sheet>" --json qa/<feature>/spec/diff-<ver>.json --trace qa/<feature>/trace.json`
-   - old and new workbooks: `uv run PLUGIN/scripts/spec_diff.py <old.xlsx> <new.xlsx> [--sheets "<old>" "<new>"] --json … --trace …`
+   - versions side by side in one workbook: `python3 -B PLUGIN/scripts/spec_diff.py <book.xlsx> --sheets "<old sheet>" "<new sheet>" --json qa/<feature>/spec/diff-<ver>.json --trace <current-old-spec-snapshot.json>`
+   - old and new workbooks: `python3 -B PLUGIN/scripts/spec_diff.py <old.xlsx> <new.xlsx> [--sheets "<old>" "<new>"] --json … --trace …`
      (without `--sheets` it diffs every sheet and reports added / removed / **renamed** sheets by content)
    - add `--pictures` to extract changed pictures (old and new) and read them.
+   Each change is annotated with matching **old sheet and cell rectangle**; sheet removals/renames are explicit records.
+   Missing sheet metadata in trace produces `annotation_warnings`: resolve it, never treat unrelated sheets as matches.
    Each change is annotated with the spec item(s) whose `ref` ranges contain it (old coordinates); `(new item?)` = outside
    every item. `[strikethrough only]` = the client deleted that requirement; `[new strikethrough]` = partly deleted.
    Read every CHANGED / ADDED / REMOVED cell in context (open the new sheet dump around it). Version notes the client added
@@ -28,9 +32,16 @@ Input: feature slug, new spec file, and which sheet replaces which (e.g. `…_v1
 4. Write `qa/<feature>/spec-diff-<ver>.md`: for each change — item id, before / after (quoted verbatim), meaning,
    impacted test cases (from `trace.json`), proposed action per case: `update expected` / `update data` / `new case (kind)`
    / `obsolete` / `none` (wording-only change), and new questions. Also list Q&A answers that this version settles.
-5. Update `analysis.md` and `trace.json` in place: new wording, new items, refs moved by `row_shift`, source = new file +
-   version. Keep every id. Do **not** edit `cases.json`; `/dev2-workflow:testcase-gen` applies the actions (it reads
+5. Update working `analysis.md` and normalized `spec.json`: new wording/items, verified moved refs, source = new file +
+   version + current TASK-relative `sources` list. Keep every id; preserve the old snapshot. Ingest spec through the engine; generated
+   trace belongs to finalize, not an in-place edit. Do **not** edit `cases.json`; `/dev2-workflow:testcase-gen` applies the actions (it reads
    `spec-diff-*.md` not yet applied and marks the file `applied` at the end).
 6. New questions → append to `qa.json` and run the `/dev2-workflow:qa-questions` write step.
-7. `status.json` → `{"step": "spec-diff", "version": "<ver>", "waiting_on": "testcase-gen"}`; print the **Outputs** block
-   (conventions): `spec-diff-<ver>.md`, `spec/diff-<ver>.json`, `spec/dump-<ver>/`, updated `analysis.md`, `trace.json`.
+7. Call engine `resume`; route impacted cases to testcase-gen. An impacted case retained unchanged needs an explicit
+   `reconcile` keep decision with reason and matching `input_revision` (local-workflow.md); a Markdown `applied` marker
+   alone is not proof. If another spec arrives before finalize, edits/keep decisions for the intermediate spec do not
+   reconcile the latest input. Finalize after current case updates. Refresh proposal and patch reviews against the new
+   baseline before any issue retest. Issues whose primary cases are all obsolete have an explicit `retire-issue` route;
+   obsolete smoke IDs require `configure-selection`, actor/reason/current revision, then finalize and reapprove.
+   Print **Outputs**: diff report/JSON, new dump, analysis, spec input,
+   TASK baseline and impacted case IDs.

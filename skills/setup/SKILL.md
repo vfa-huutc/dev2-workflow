@@ -1,13 +1,29 @@
 ---
 name: setup
-description: Set up dev2-workflow for the project repo it is run in - inspects the codebase, asks the dev only what the code can't answer (every item covered; values taken from the code, one confirmation table), and generates dev2-workflow.config.json, qa/profile.md, auth/DB helpers, local DB compose and the common-case checklist. Run once per project (re-run to update). Use when the user says setup / init dev2-workflow for this project.
+description: Initialize an explicit local task workspace and goal, documents-only by default. Opt into existing or managed local runtime capabilities only when requested. Use when the user says setup / init dev2-workflow.
 ---
 
 # setup
 
 Read `PLUGIN/docs/conventions.md` first (PLUGIN = two directories above this skill's base directory).
-Run it from a project repo. WS = the workspace outside git (see conventions; default `<repo parent>/dev2-workspace/<repo-name>/`,
-confirm with the dev). The only repo write is the Playwright package `<tests.repo>/tests/e2e-playwright/` (see `PLUGIN/docs/tests-in-repo.md`). Re-running is safe: show a diff and ask before overwriting any file.
+Read `PLUGIN/docs/local-workflow.md` for the engine commands. Resolve only missing decisions: explicit TASK path, feature,
+goal (`analyze | cases | verify | change`), and mode (default `documents-only`). Show one short summary with editable
+defaults; do not repeat questions already answered in this session.
+
+**Documents-only:** `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK init <feature> --goal <goal>`.
+If already initialized, use `resume`; never overwrite task state. This mode needs no project source, DB, app, browser,
+global project registry, installation or login. Prepare only requested documents and local artifacts, then return the
+engine's next action. Missing optional Python dependencies are reported, not installed automatically.
+
+**Runtime opt-in:** `attach-existing-local` records capabilities for an already prepared local runner;
+`managed-local` uses the legacy integration sections below only for explicitly authorized resources/actions.
+Selecting either mode does not authorize dependency installation, login, DB reset, service startup or unrelated source
+access. The core records state and evidence; it does not perform those operations. Ask only for missing capability or
+permission when that action becomes necessary. Keep documents-only work available while runtime is blocked.
+
+For that optional legacy integration, WS stays outside git (default `<repo parent>/dev2-workspace/<repo-name>/`).
+The only repo write is the Playwright package `<tests.repo>/tests/e2e-playwright/` (see `PLUGIN/docs/tests-in-repo.md`).
+Re-running shows a diff before any overwrite; existing authorization governs the decision.
 Record `git status --short` of every repo involved now; it must be the same at the end of setup.
 
 ## 1. Inspect (read-only, report findings before asking anything)
@@ -20,13 +36,12 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
 - **Existing manual test cases / specs** in the repo or paths the dev gives (for the checklist and the Excel template).
 - **Known profile**: if it matches a `PLUGIN/profiles/<name>/profile.md` (same auth/entry mechanism, bridge, error conventions), propose that profile.
 
-**One mode: complete and fast.** Setup always covers every item below and every file in step 3 — nothing is skipped —
-but it does not ask what it can work out: each item gets the value found in step 1, else the recommended default.
+**Only needed capabilities.** The following checklist applies to the opted-in runtime; skip irrelevant DB/browser/batch
+items with an explicit reason. Do not require the whole stack for a document task. Reuse authorized known values first.
 Ask only what the code cannot answer at all (local DB source, client language when no client file exists), in as few prompts as possible
 (up to 4 questions per prompt). Then show **one** table of every decided value with where it came from (file:line or
-"default") and let the dev correct any of them in a single reply before generating. The dev's code-change rules do not
-apply to setup's files — see conventions, "User rules written for code changes"; offer the CLAUDE.md note once if such a
-rule slowed setup down.
+"default") and let the dev correct any of them in a single reply before generating. User/repository check requirements
+still apply; do not suggest a blanket exemption merely because this plugin generated the files.
 
 ## 2. Items to decide (from the code first; ask only the unanswerable ones)
 - Project display name (Cover sheet), and which repos are FE / BE.
@@ -40,7 +55,7 @@ rule slowed setup down.
   and run (each run deploys as a branch inside it), so Access is set up once; VFA account id is `68ade6e915535e84a24015c51b90317b`
   unless the dev says otherwise.
 - Test case Excel template: plugin default (`templates/Testcase_template.xlsx`, VFA team layout) or the client's/project's
-  own file. Own file → inspect it and write `qa/testcase-layout.json` (shape: `uv run PLUGIN/scripts/tc_xlsx.py layout`):
+  own file. Own file → inspect it and write `qa/testcase-layout.json` (shape: `python3 -B PLUGIN/scripts/tc_xlsx.py layout`):
   template sheet, header/first row, column per field, id + trace columns (pick unused columns and hide them), result
   columns per round, and the status words the sheet uses. If it has a good filled example sheet, set it as `testcase_reference`.
   Default template + non-Japanese client → `tc_xlsx.py relabel PLUGIN/templates/Testcase_template.xlsx qa/Testcase_template.xlsx --lang <docs>`
@@ -64,8 +79,9 @@ rule slowed setup down.
     engine (Postgres, MySQL, Redis…) gets the project's own compose project `qa-<project-slug>` in
     `WS/qa/docker-compose.db.yml` (ports bound to 127.0.0.1, free ports chosen so nothing clashes). Never reuse a
     container the dev runs for development (e.g. their own `*-dev` DB).
-- Local app env (`WS/qa/<app>.local.env`, via `make_env.py`): start from the repo's `.env.example`, then add **every key found in the repo's real
-  `.env*` files** with a local or empty value (names only — never copy real values), point DBs/storage/mail at the local stack,
+- Local app configuration: obtain variable names only from approved example/schema files or redacted user input;
+  never search/read real secret files or dump environment values. The user supplies isolated runtime values.
+  Point DBs/storage/mail at the local stack,
   disable notifications (check how the code treats an empty value — empty may mean "use defaults"), and add
   `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:9` + `NO_PROXY` for local hosts. Quote values with spaces so the file can be `source`d.
   Neutralising also empties the BE's CORS allow-list (`enableCors({origin: [process.env.*_DOMAIN]})`): override the
@@ -80,9 +96,10 @@ rule slowed setup down.
 - **Tests package in the repo**: `tests.repo` = the repo whose behaviour the tests verify (UI → FE repo, batch/API → BE repo;
   a feature with both UI and API cases → the FE repo, API cases use Playwright `request` against the BE),
   `tests.dir` = `tests/e2e-playwright` (a dedicated name, so it never collides with a project's existing `e2e/`, `test/` or `tests-e2e/`; if even that exists, ask). Copy `PLUGIN/templates/playwright/` → `<tests.repo>/tests/e2e-playwright/`
-  (skip if it exists — reuse a teammate's committed one), write `tests/e2e-playwright/e2e.config.json` `browser`, then `npm install`,
-  `./node_modules/.bin/playwright install chromium`. Using `templates/aws/s3.ts` → also `npm install -D @aws-sdk/client-s3`
-  (`mail.ts` needs nothing extra). Env for it → `WS/qa/e2e.env` (from `tests/e2e-playwright/.env.example`).
+  (skip if it exists — reuse a teammate's committed one), write `tests/e2e-playwright/e2e.config.json` `browser`.
+  Check already available dependencies/browser; missing ones block this capability and are reported for the user to
+  prepare, not installed automatically. `templates/aws/s3.ts` additionally requires `@aws-sdk/client-s3`.
+  User-owned runtime configuration stays in WS; do not read secret values.
 - **Tooling check** (tests-in-repo rule 3): confirm the repo's unit-test runner, **build** (the tsconfig `include` that
   `next build` / `tsc` / `vite build` type-checks — `**/*.ts` takes the tests too and breaks CI, where the tests'
   `node_modules` do not exist), lint and CI will not pick up
@@ -92,7 +109,7 @@ rule slowed setup down.
   - `mssql` / `mysql` / `postgres` (built in): the DB server is the shared stack's (mssql there by default; for mysql /
     postgres add the service from `PLUGIN/templates/db/<type>/docker-compose.yml` to `_stack/docker-compose.yml`, image tag =
     the project's DB version), `db.ts` → `<tests.repo>/tests/e2e-playwright/helpers/db.ts`,
-    `npm install -D $(cat PLUGIN/templates/db/<type>/deps.txt)`; dump source → `db.restore = "builtin:<type>"`.
+    declare dependencies from `PLUGIN/templates/db/<type>/deps.txt` without installing them; dump source → `db.restore = "builtin:<type>"`.
   - other engines: write the same three things yourself following a built-in one as the pattern — same exported API
     (`query(sql, params)`, `snapshot(label, sql, params)`, `closeDb()`), a compose service for the same engine/version as
     the project, and `qa/restore-db.sh <container> <dump_path> <db_name>` that does a **fresh** restore and prints
@@ -117,10 +134,10 @@ rule slowed setup down.
     the test helpers (`setClock()`); no app code change. DB-side clocks (GETDATE) are not covered — note where used.
   - *Datetimes*: the test DB helper must use the same UTC setting as the app's driver (TypeORM mssql: useUTC false) and the
     e2e env must set the app's `TZ`; send Date params as datetime2. Otherwise every seeded time is shifted.
-  - *After a branch switch* install the repo's dependencies from its lockfile before booting.
+  - *After a branch switch* verify the prepared dependencies match the lockfile; report missing prerequisites before booting.
   - *Dead proxy side effects*: build-time downloads fail (e.g. `next/font/google` falls back to a system font — harmless,
-    note it); Go needs its module cache filled before the proxy is set (`go mod download` first), likewise other
-    package managers. These are the first hits of the outbound-hosts grep, not app traffic.
+    note it); a missing module/package cache is a prerequisite for the user to prepare, not a reason to download
+    automatically. Distinguish dependency traffic from app traffic when reviewing an authorized runtime.
   - *Apps that migrate/seed on boot*: still run `qa/migrate.sh` before the app so the schema exists when tests seed.
   - *Node version*: run each app (and the schema sync) with the Node the project declares (`engines`, `.nvmrc`, Dockerfile,
     CI) — set `"node": "24"` per app / for `db` in the config; the stack scripts put `~/.nvm/versions/node/v24.*/bin` first

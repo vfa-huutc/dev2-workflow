@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import openpyxl
 import tc_xlsx
+from contracts import case_revision
 
 
 def run(*argv):
@@ -46,7 +47,8 @@ def main():
     wb = openpyxl.load_workbook(out)
     wb["Testcase_Buy"]["J4"] = "NguyenNT"; wb["Testcase_Buy"]["K4"] = "NG"
     wb.save(out)
-    res = {"cases": [{"id": "TC-buy-0001", "status": "OK"}, {"id": "TC-buy-0002", "status": "Flaky", "note": "retry ok"},
+    res = {"cases": [{"id": "TC-buy-0001", "status": "OK"}, {"id": "TC-buy-0002", "status": "Flaky", "note": "retry ok",
+                     "case_revision": case_revision(cases["cases"][1])},
                      {"id": "TC-nope", "status": "OK"}]}
     (d / "r.json").write_text(json.dumps(res))
     rep = json.loads(run("results", str(d / "r.json"), str(out), "--sheet", "Testcase_Buy", "--round", "1", "--date", "2026-10-20"))
@@ -57,7 +59,7 @@ def main():
     assert ws["J5"].value == "Auto" and ws["K5"].value == "NG" and ws["L5"].value == "[Flaky] retry ok"
 
     # agent may overwrite its own previous Auto result
-    res["cases"] = [{"id": "TC-buy-0002", "status": "OK"}]
+    res["cases"] = [{"id": "TC-buy-0002", "status": "OK", "case_revision": case_revision(cases["cases"][1])}]
     (d / "r.json").write_text(json.dumps(res))
     run("results", str(d / "r.json"), str(out), "--sheet", "Testcase_Buy", "--round", "1")
     assert openpyxl.load_workbook(out)["Testcase_Buy"]["K5"].value == "OK"

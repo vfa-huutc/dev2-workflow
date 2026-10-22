@@ -1,14 +1,25 @@
 ---
 name: test-run
-description: Run approved test cases as Playwright automation against a freshly restored local DB, collect video/trace/DB evidence, and verify every OK against the Expected result. Step 5 of dev2-workflow.
+description: Plan revision-bound local verification, collect evidence and independent verdicts, then record the run in the task engine. Legacy Playwright runtime is opt-in; local completion does not require publication.
 ---
 
 # test-run
 
-Read `PLUGIN/docs/conventions.md` and the project's `qa/profile.md` first (project-specific auth, checkpoints,
-native bridge, data). Resolve WS (conventions); every path below is inside WS. No workspace → run `/dev2-workflow:setup` first and stop.
+Read `PLUGIN/docs/conventions.md`, `PLUGIN/docs/local-workflow.md` and an available project profile. Use explicit TASK.
+Before any runner operation call engine `resume`, then
+`python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK plan --scope <affected|changed|full> [--budget-seconds N]`.
+The engine requires current finalized cases, exact-revision audit/assumption approvals and intact source evidence.
+Show selected/deferred IDs and budget. Save the plan; use its `selection_id`, `baseline_revision` and case revisions.
+If a gate fails, resolve that next action rather than proceeding from legacy status.json.
+
+Documents-only does not start apps/DBs, inspect other source, install or log in. A user-authorized prepared local runner
+may supply its output; the engine itself does not dispatch it. Sections 1–5 are **legacy runtime integration**, usable
+only after the relevant local resources/actions are authorized and available. Missing capabilities block runtime only.
+For an attached runner, use its agreed reset/start contract rather than resetting unrelated services.
 Record `git status --short` of every repo in `config.repos` before starting; check it is unchanged at the end (step 7).
-Needs an approved `qa/<feature>/cases.json` (audit checkpoint passed). `RUN` = absolute path `qa/<feature>/run-<yyyymmdd-hhmm>`.
+Use finalized cases from the engine, with an exact selected-case subset for collection. `RUN` is a unique folder under
+`TASK/runs/` so record-run can validate its local evidence. Keep previous runs and their evidence immutable. One plan per
+run: never reuse a `selection_id` or a run folder for another execution; plan again for a rerun.
 
 ## 1. Checkpoint 3 — fresh local DB (every run)
 Stop the project's running apps first (a DB recreated under a running app breaks its connection pool); step 2 starts them.
@@ -31,8 +42,9 @@ Run `qa/start-app.sh <name>` for each key of `config.start_apps`, in the backgro
 Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an external service that must be set). Stop if unmet.
 
 ## 4. Generate specs → `<tests.repo>/tests/e2e-playwright/specs/<feature>/<group>.pw.ts` (committed later by the dev — see tests-in-repo)
-- First generate `specs/<feature>/cases.gen.ts`: `uv run PLUGIN/scripts/cases_ts.py qa/<feature>/cases.json <tests.repo>/tests/e2e-playwright/specs/<feature>/cases.gen.ts`
-  (re-run after every `cases.json` change). One `test()` per non-obsolete case; title = `tc('<nnnn>').title` and each
+- Use finalized `cases.gen.ts`, or generate from the finalized input:
+  `python3 -B PLUGIN/scripts/cases_ts.py <finalized-cases.json> <tests.repo>/tests/e2e-playwright/specs/<feature>/cases.gen.ts`
+  (finalize after every `cases.json` change, then generate from finalized input). One `test()` per non-obsolete case; title = `tc('<nnnn>').title` and each
   expectation line = `tc('<nnnn>').expected[i]` — never type ids or Expected text by hand (the collector marks any test
   whose title differs from its case as `Not test`).
 - Every `expected` line wrapped in `expectation('<exact line>', async () => { …assertions… })` (helpers/expect.ts).
@@ -61,7 +73,9 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
     `qa/profile.md` defines a native runner.
 
 ## 5. Run
-`cd <tests.repo>/tests/e2e-playwright && RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test` (retries=1 → flaky detection).
+Run the authorized local runner for **exactly** the plan's selected IDs. For the legacy Playwright integration, use
+`cd <tests.repo>/tests/e2e-playwright && RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test --grep "<escaped exact selected-ID pattern>"`
+(retries=1 → flaky detection). Do not execute deferred cases silently or collect them as if they ran.
 If a test fails because **the script** is wrong (bad locator, missing wait, wrong seed), fix the script and re-run only
 those tests as a new pass: `PW_PASS=-rerun1 RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test -g "<TC id>"`
 (next pass `-rerun2` …). Each pass keeps its own report and evidence; `collect` merges them, newest result per TC wins.
@@ -71,34 +85,51 @@ You may change locators, waits and seed data; you may **never** change an expect
 it pass. List every script fix in `$RUN/notes.md`. A real app/spec mismatch stays NG.
 
 ## 6. Collect
-- Write `$RUN/meta.json`: `{"feature", "round", "dump_date": BACKUP_FINISH_DATE, "commits": {"FE": git short sha, "BE": …}, "run": "<run dir name>"}`
+- Write `$RUN/meta.json`: include `feature`, `round`, `dump_date`, authorized tested commit IDs, and the plan's exact
+  `selection_id`, `baseline_revision`. Record measured `elapsed_seconds` (required for a budgeted run).
   (ask the dev which round: 1 = first result block, 2 = second, … as `testcase_layout.rounds` lists them).
-- `uv run PLUGIN/scripts/run_results.py collect $RUN qa/<feature>/cases.json --meta $RUN/meta.json`
+- `python3 -B PLUGIN/scripts/run_results.py collect $RUN <selected-cases.json> --meta $RUN/meta.json`.
+  The selected input retains the finalized case semantics/revisions. The collector creates schema v2 with immutable
+  case snapshots, `run_id`, `run_revision`, case/result revisions and evidence hashes. Inspect quarantine/errors;
+  duplicate, unexpected or malformed entries are not successful coverage.
 
 ## 7. Expectation verifier (separate agent — mandatory, see conventions)
 Dispatch the **expectation-verifier** agent (fresh context) with **paths only**: `$RUN/results.json`,
-`$RUN/report/evidence/`, `qa/<feature>/cases.json`, plus what each evidence file is (table names, time zone). Do not tell
+`$RUN/report/evidence/`, finalized selected cases, plus what each evidence file is (table names, time zone). Do not tell
 it which cases you think pass. Give it the output path `$RUN/verdicts.json` (it writes the file itself), then apply it by script:
-`uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts.json` — unconfirmed or unchecked OKs become `Pending`.
+`python3 -B PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts.json` — unconfirmed or unchecked OKs become `Pending`.
+Verify cases selected by `execution_status: OK|Flaky`; collect deliberately leaves their current `status` Pending until
+verification. The verifier JSON must use `schema_version:2`, matching `run_id`/`run_revision`, and per case matching
+`id`/`case_revision`/`result_revision` plus `verdict` and `reason`. Never reuse an old verdict after a rerun or evidence
+change. A strict engine gate is not proof that host subagent dispatch has been tested.
 Fix every "evidence not captured" gap in the specs (attach what was missing) and re-run before reporting.
+Then `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK record-run $RUN` and `resume`.
+Late verdicts and metadata edits keep the execution's original order and cannot supersede a newer failure.
+If resume returns `reconcile_run`, inspect its `run_sync` paths/reasons: repair changed evidence or collect/verify the
+current execution, then record that directory again. Manual OK cannot bypass this gate. A stale baseline/selection
+requires a new current plan/run. After patch approval, verify the entire bound primary/downstream/smoke scope.
+Budget exhaustion remains incomplete; NG/Pending/Not test go to triage or explicit manual evidence intake, not automatic OK.
 
 Stop the app processes you started. Compare `git status --short` of every repo with the start: the only allowed difference
 is under `tests/e2e-playwright/`. Anything else → report it and restore only files the app regenerated (never the dev's own changes).
 Obsolete cases → delete their tests. List the changed `tests/e2e-playwright/` files and tell the dev to review the assertions against the
 Expected column and commit them on their branch (do not commit unless the dev asks).
 
-## 8. Local report preview (checkpoint 5 — before any deploy)
-- Build the report: `uv run PLUGIN/scripts/run_results.py report $RUN --trace qa/<feature>/trace.json`
+## 8. Local report and completion
+- Build the report: `python3 -B PLUGIN/scripts/run_results.py report $RUN --trace <finalized-trace.json>`
 - Serve it **locally only** in the background (videos/traces need http, not file://):
   `python3 -m http.server <port> --bind 127.0.0.1 --directory $RUN/report` — pick a free port (e.g. 8780+), keep it running.
 - Open `http://127.0.0.1:<port>/` for the dev (the app's browser pane if available) and print the link.
-- **Stop here.** Ask the dev to review the report (NG / Pending / Not test reasons, evidence of a few OK cases). Only when the
-  dev is satisfied, tell them the next step: `/dev2-workflow:report-deploy` (Cloudflare, VFA account, behind Access).
-  Never deploy from this skill.
+- Ask the dev to review NG/Pending/Not test/Flaky and sample evidence. Follow engine `resume`: resolve issues/retest or
+  complete manual evidence as `local-workflow.md` defines. No app/source patch is applied by the engine.
+- When `next_action` is `close_local`, obtain review and call
+  `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK close --actor <human>`.
+  Close writes local completion HTML/summary and an Excel result export independently of publication. Show writeback
+  skips/stale history and distinguish documents-only `analyze/cases` completion from verified test execution.
+  Publication is a separate user-requested action, never an automatic next step.
 
 Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
 local report `report/index.html` + preview URL, generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
 
-`status.json` → `{"step": "test-run", "run": "<run dir>", "waiting_on": "local report review", "preview": "<url>"}`;
-when the dev says the preview is fine → `"waiting_on": "reviewed"`.
-Next (after the dev's OK): `/dev2-workflow:report-deploy`.
+Return TASK, current baseline, engine next action and local completion paths if complete. A legacy status.json may
+mirror the preview URL but never authorizes approval, result freshness or closure.

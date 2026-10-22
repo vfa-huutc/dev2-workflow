@@ -15,7 +15,7 @@ def res(status, steps=(), attachments=(), error=None):
 
 
 def main():
-    d = Path(tempfile.mkdtemp())
+    d = Path(tempfile.mkdtemp(prefix="dev2-results-", dir="/private/tmp"))
     shot = d / "shot.png"; shot.write_bytes(b"png")
     body = base64.b64encode(b'["connectSecApp://x"]').decode()
     report = {"suites": [{"specs": [], "suites": [{"specs": [
@@ -46,14 +46,14 @@ def main():
         run_results.report(run)
     got = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
 
-    assert got["TC-buy-0001"]["status"] == "OK"
+    assert got["TC-buy-0001"]["status"] == "Pending" and got["TC-buy-0001"]["execution_status"] == "OK"
     files = {e["file"] for e in got["TC-buy-0001"]["evidence"]}
     assert files == {"screenshot.png", "native-calls.json", "output_s3_qa-hulft_develop_依頼_46B1051-20261120.txt"}, files
     assert (run / "report/evidence/TC-buy-0001/native-calls.json").read_text() == '["connectSecApp://x"]'
     assert got["TC-buy-0002"]["status"] == "Not test" and "Log CO-990" in got["TC-buy-0002"]["reason"]
     assert got["TC-buy-0003"]["status"] == "NG" and got["TC-buy-0003"]["note"] == "NG: Error screen — Expected: 1 / Received: 0", got["TC-buy-0003"]["note"]
     assert got["TC-buy-0003"]["expectations"] == [{"text": "Error screen", "status": "fail"}]
-    assert got["TC-buy-0004"]["status"] == "Flaky"
+    assert got["TC-buy-0004"]["status"] == "Pending" and got["TC-buy-0004"]["execution_status"] == "Flaky"
     assert [e["file"] for e in got["TC-buy-0004"]["evidence"]] == ["attempt1-screenshot.png", "screenshot.png"]
     assert got["TC-buy-0005"]["status"] == "Not test" and got["TC-buy-0005"]["reason"] == "needs real native app"
     assert got["TC-buy-0006"]["reason"] == "no automated test"
@@ -74,7 +74,8 @@ def main():
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.collect(run, d / "cases.json")
     by = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
-    assert by["TC-buy-0003"]["status"] == "OK" and by["TC-buy-0004"]["status"] == "Flaky", by["TC-buy-0003"]
+    assert by["TC-buy-0003"]["status"] == "Pending" and by["TC-buy-0003"]["execution_status"] == "OK", by["TC-buy-0003"]
+    assert by["TC-buy-0004"]["status"] == "Pending" and by["TC-buy-0004"]["execution_status"] == "Flaky"
     (run / "pw-report-rerun1.json").unlink()
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.collect(run, d / "cases.json")
@@ -86,20 +87,25 @@ def main():
     assert "<pre>a,b</pre>" in page and "connectSecApp://x" in page  # text/json evidence is inline, not a download
     import re as _re
     assert all(".zip" in a for a in _re.findall(r"<a href='[^']+' download>", page))  # only traces are downloads
-    # verifier verdicts are applied by script: unconfirmed and unchecked OKs become Pending
-    run2 = d / "run-2"; run2.mkdir()
-    (run2 / "results.json").write_text(json.dumps({"cases": [
-        {"id": "A", "status": "OK", "reason": "", "note": ""}, {"id": "B", "status": "OK", "reason": "", "note": ""},
-        {"id": "C", "status": "OK", "reason": "", "note": ""}, {"id": "D", "status": "NG", "reason": "", "note": "x"}]}))
-    (d / "v.json").write_text('here you go:\n{"cases":[{"id":"A","verdict":"confirmed","reason":"row shown"},'
-                              '{"id":"B","verdict":"unconfirmed","reason":"evidence not captured: TBL7"}]}\n2 checked')
+    # Verification must name the exact run/case/result revision. Unconfirmed stays Pending.
+    collected = json.loads((run / "results.json").read_text())
+    flaky = next(c for c in collected["cases"] if c["id"] == "TC-buy-0004")
+    v = {k: collected[k] for k in ("schema_version", "run_id", "run_revision")}
+    v["cases"] = [{**{k: flaky[k] for k in ("id", "case_revision", "result_revision")},
+                   "verdict": "unconfirmed", "reason": "evidence not captured: TBL7"}]
+    (d / "v.json").write_text('here you go:\n' + json.dumps(v) + '\n1 checked')
     with contextlib.redirect_stdout(io.StringIO()):
-        run_results.verdicts(run2, d / "v.json")
-    got = {c["id"]: c for c in json.loads((run2 / "results.json").read_text())["cases"]}
-    assert got["A"]["status"] == "OK" and got["A"]["verified"] == "confirmed"
-    assert got["B"]["status"] == "Pending" and "TBL7" in got["B"]["reason"]
-    assert got["C"]["status"] == "Pending" and got["C"]["reason"] == "verifier: not checked"
-    assert got["D"]["status"] == "NG"
+        run_results.verdicts(run, d / "v.json")
+    got = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
+    assert got["TC-buy-0004"]["status"] == "Pending" and "TBL7" in got["TC-buy-0004"]["reason"]
+    assert got["TC-buy-0003"]["status"] == "NG"
+    v["cases"][0].update(verdict="confirmed", reason="screen shows the expected error")
+    (d / "v.json").write_text(json.dumps(v))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.verdicts(run, d / "v.json")
+        run_results.collect(run, d / "cases.json")
+    got = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
+    assert got["TC-buy-0004"]["status"] == "Flaky" and got["TC-buy-0004"]["verified"] == "confirmed"
     print("ok")
 
 

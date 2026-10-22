@@ -1,31 +1,46 @@
 ---
 name: qa-flow
-description: Run the whole dev2-workflow for a feature (spec-analyze → qa-questions → testcase-gen → testcase-audit → test-run → report-deploy), stopping at human checkpoints and resuming from status.json. Use when the user wants the full flow for a spec.
+description: Resume an explicit local task through spec, Q&A, cases, independent audit, optional verification and task closure. Uses revision-bound engine gates; documents-only by default.
 ---
 
 # qa-flow
 
-Read `PLUGIN/docs/conventions.md` first. Input: feature slug (+ spec path on first run, + new spec file when the client sent
-a new version). Resolve WS (conventions); no workspace for this repo → run `dev2-workflow:setup` first.
+Read `PLUGIN/docs/conventions.md` and `PLUGIN/docs/local-workflow.md`. Input: explicit TASK workspace, feature and
+goal (`analyze | cases | verify | change`). Reuse established values; missing workspace → setup in documents-only mode.
+Every engine call is `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`.
 
-Read `qa/<feature>/status.json` (absent = start) and route:
+Before routing, ingest all newly supplied inputs: spec changes, late or partial answers, cases edits and coverage reasons.
+Use spec-diff for changed requirements and qa-questions for answer classification; neither is limited to an earlier stage.
+Do not retain approval from `status.json`, an older revision, or an earlier conversation without the engine's matching record.
 
-| status `step` / `waiting_on` | next |
-|---|---|
-| (none) | `dev2-workflow:spec-analyze` |
-| `spec-analyze` / `screenshots` | stop until the dev adds them, then re-run spec-analyze |
-| `spec-analyze` / `""` | `dev2-workflow:qa-questions` (Mode A) |
-| `qa-questions` / `client answers` | **checkpoint 1** — stop; continue to testcase-gen only if the dev says so (open questions become assumption cases). Answers arrived → qa-questions Mode B, then testcase-gen |
-| `spec-diff` / `testcase-gen` | `dev2-workflow:testcase-gen` (applies the diff) |
-| `testcase-gen` / `testcase-audit` | coverage gate: `tc_xlsx.py coverage … --na … --trace …` must exit 0, else back to testcase-gen; then `dev2-workflow:testcase-audit` |
-| `testcase-audit` / `dev approval` | **checkpoint 2** — stop until the dev approves the audit fixes |
-| `testcase-audit` / `approved` | `dev2-workflow:test-run` (**checkpoint 3** fresh local DB and profile checkpoints happen inside) |
-| `test-run` / `local report review` | **checkpoint 5** — stop until the dev has reviewed the local preview |
-| `test-run` / `reviewed` | `dev2-workflow:report-deploy` (asks before publishing) |
-| `done` | report the URL; a new spec version → `dev2-workflow:spec-diff`, then testcase-gen → audit → test-run |
+Call `resume` and follow its `next_action`:
 
-A new spec file given at any point → run `dev2-workflow:spec-diff` first, then continue from testcase-gen.
+| next_action | Work |
+|-|-|
+| `ingest_spec` | spec-analyze; retain selected source/version/dump refs in the spec input |
+| `ingest_changed_spec_sources` | copied source bytes changed; review and re-ingest the current spec before any approval/run |
+| `review_analysis` | show analysis and exact baseline; record human `analysis` approval with `--revision` |
+| `generate_cases` | qa-questions if needed, then testcase-gen; zero questions proceeds automatically |
+| `reconcile_or_finalize` | apply changes or record justified `keep` decisions against the changed input revision; finalize |
+| `reconfigure_selection` | replace obsolete smoke IDs through `configure-selection` with actor/reason/current revision; finalize and reapprove |
+| `answer_questions_or_approve_assumptions` | wait for missing answers or explicit revision-bound assumptions approval |
+| `independent_audit_and_approval` | testcase-audit on the current source snapshot; finalize accepted edits, then approve that exact baseline |
+| `plan_run` | test-run only for authorized available runtime capabilities and the engine-selected cases |
+| `reconcile_run` | inspect `run_sync` paths/reasons, repair or verify changed local results and `record-run`; never substitute manual OK |
+| `review_results` | inspect NG/Pending/Not test/Flaky, triage or manual evidence intake; plan retest as needed |
+| `resolve_issues` | impact → triage → proposal/review → patch artifact/review → full impacted retest; if all primary cases are obsolete, use explicit `retire-issue`; environment/manual/spec issues with partly obsolete scope bind the surviving cases through an approved proposal with `retired_cases` (no patch) |
+| `review_retired_scope` | no active cases remain; obtain `approve no-cases` with exact baseline and scope evidence per local-workflow.md; completion must not claim tests passed |
+| `budget_exhausted_incomplete` | report incomplete coverage; request a changed budget/scope decision before a new plan |
+| `close_local` | export local report/Excel results, obtain review and call `close --actor <human>` |
+| `done_local` | return local outputs and remaining stated limitations |
 
-At every stop: print the **Outputs** block of everything produced so far (conventions), write `status.json`, and tell the
-dev exactly what you are waiting for and how to resume (`/dev2-workflow:qa-flow <feature>`). Never skip a checkpoint on
-your own, and never publish (deploy) without the dev's explicit OK in this conversation.
+After **every** cases mutation: ingest, then finalize; the finalized trace/coverage/Excel must agree before audit/run.
+New or partial answers remain unresolved until fully classified; assumptions require explicit approval. Never change
+expected behavior merely to pass a test. The task lifecycle stores proposals/review evidence; it does not apply patches.
+Retain all question IDs; withdrawal/supersession requires `retire-question` with actor/reason/current revision; reopening one requires `reinstate-question` the same way.
+After a baseline change, refresh proposal and patch reviews before retest; an edit for an intermediate spec does not
+reconcile the latest spec. Retest must include mapped downstream and smoke cases, not only the issue's primary cases.
+
+At each stop show goal, baseline revision, next action, unresolved/deferred work and **Outputs** with absolute paths.
+Resume with `/dev2-workflow:qa-flow <feature>` and the same TASK. Local completion is sufficient; publication is a separate
+user-requested action and is never part of automatic routing. Do not install, log in or start services to unblock this flow.

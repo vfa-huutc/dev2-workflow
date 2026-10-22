@@ -1,5 +1,10 @@
 # dev2-workflow Plugin — Design
 
+> Historical pilot design, retained for rationale and legacy integration details. The current executable contract is
+> [local-workflow.md](local-workflow.md), with shared skill rules in [conventions.md](conventions.md). In particular,
+> documents-only is now the default, `task.json` replaces ad-hoc status routing, approvals bind revisions, and local
+> completion is independent of publication. Later-phase ideas below are not proof of runtime support.
+
 Date: 2026-10-20 · Owner: HuuTC
 
 ## 1. Purpose (why)
