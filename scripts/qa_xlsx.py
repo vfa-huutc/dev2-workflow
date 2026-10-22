@@ -206,7 +206,8 @@ def write(src, out, langs=("ja", "en")):
     print(f"{len(qs)} questions -> {Path(out).resolve()}")
 
 
-def read(path):
+def rows(path):
+    """Workbook rows with the revision metadata applied: status and reconfirmation aware."""
     wb = openpyxl.load_workbook(path, data_only=True)
     metadata = load_metadata(wb)
     ws = wb[SHEET]
@@ -238,7 +239,11 @@ def read(path):
             q["question"] = fields["question"]
             if not meta.get("needs_reconfirmation") and meta.get("reconfirmed_revision") == revision:
                 q["reconfirmed_revision"] = revision
-    json.dump({"questions": out}, sys.stdout, ensure_ascii=False, indent=1)
+    return out
+
+
+def read(path):
+    json.dump({"questions": rows(path)}, sys.stdout, ensure_ascii=False, indent=1)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ You verify automated test results; you did not write the tests. Input: a `result
 Use the exact current immutable result and its case snapshots. Check schema version 2, `run_id`, `run_revision`, and
 each case's `case_revision` / `result_revision`. Never reuse a verdict after evidence, case text or run input changes.
 
-For every case with `execution_status` equal to `OK` or `Flaky` (its current `status` may be `Pending`):
+For every case with `execution_status` equal to `OK` or `Flaky` (its current `status` may be `Pending`; only the case ids you are given, when the run was split between verifiers):
 - Read each `expectations[].text` and the evidence files: look at `screenshot.png` (final screen), `db-before*.json` /
   `db-after*.json`, `native-calls*.json`, `error-context.md`, any response JSON.
 - An expectation is **confirmed** only if the evidence visibly shows it (the exact message on the screenshot, the row

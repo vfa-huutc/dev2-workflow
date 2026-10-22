@@ -12,6 +12,9 @@ Usage:
   uv run spec_diff.py NEW.xlsx          # no old version: list struck (removed) text only
   uv run spec_diff.py NEW.xlsx --tag v1.5 [--sheet NAME]  # rows the client tagged [v1.5] / 【v1.5】 (no old file needed)
 Cells also carry change markers: " [red]" (red text), " [fill RRGGBB]" (yellow highlight), " (merged A1:A9)" (multi-row label).
+--hints grey-fill,white-text (opt-in, from config.spec_hints) adds the markers some clients use for removed / not-required items:
+  " [fill grey RRGGBB]" (neutral grey cell fill, theme/indexed colors resolved) and <white>…</white> (white text in
+  cells, and explicit white/bg1 runs in shapes). They are hints: the project's qa/profile.md "Spec reading" says what they mean.
   uv run spec_diff.py --dump BOOK.xlsx  # every non-empty cell and shape text, e.g. a client QA workbook
 
 --json writes every change as a record {sheet, kind, old_ref, new_ref, old, new, tag, items}.
@@ -28,6 +31,7 @@ Not covered: inserted columns (those show up as changed cells).
 """
 import sys
 import argparse
+import colorsys
 import datetime
 import difflib
 import hashlib
@@ -45,11 +49,14 @@ import openpyxl
 # openpyxl warns that it drops shapes; this script reads shapes from the XML itself
 warnings.filterwarnings("ignore", message="DrawingML support is incomplete", category=UserWarning)
 from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.styles.colors import COLOR_INDEX
 from openpyxl.utils import get_column_letter, column_index_from_string
 
 PAIR_LIMIT = 2500  # beyond this many comparisons in one block, pair items by position
 RENAME_SIMILARITY = 0.5  # share of distinct cell text two sheets need in common to count as a rename
 VIEWABLE = {"png", "jpeg", "jpg", "gif", "webp"}  # formats the Read tool can show as images
+KNOWN_HINTS = {"grey-fill", "white-text"}
+HINTS = set()  # opt-in per client (config.spec_hints): grey fills and white text are deletion marks for some, styling for others
 
 NS = {
     "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -61,6 +68,11 @@ NS = {
 }
 
 
+# Keep the original prefixes when drawing XML is serialized again (stdlib ElementTree would emit ns0/ns1).
+for _prefix in ("xdr", "a"):
+    ET.register_namespace(_prefix, NS[_prefix])
+
+
 def tag(prefix, name):
     return f"{{{NS[prefix]}}}{name}"
 
@@ -70,25 +82,33 @@ def q(text):
 
 
 def strip_marks(text):
-    return text.replace("~~", "")
+    return text.replace("~~", "").replace("<white>", "").replace("</white>", "")
 
 
 def render(segs):
-    """Join (struck, text) segments, wrapping struck runs in ~~ and merging neighbours."""
+    """Join (struck, text[, white]) segments: struck runs in ~~, white runs in <white>…</white>, neighbours merged."""
     merged = []
-    for struck, text in segs:
+    for seg in segs:
+        struck, text, white = seg[0], seg[1], len(seg) > 2 and seg[2]
         if not text:
             continue
-        struck = struck and bool(text.strip())
-        if merged and merged[-1][0] == struck:
+        visible = bool(text.strip())
+        key = (struck and visible, white and visible)
+        if merged and merged[-1][0] == key:
             merged[-1][1] += text
         else:
-            merged.append([struck, text])
-    return "".join(f"~~{t}~~" if s else t for s, t in merged)
+            merged.append([key, text])
+    out = []
+    for (s, w), t in merged:
+        t = f"~~{t}~~" if s else t
+        out.append(f"<white>{t}</white>" if w else t)
+    return "".join(out)
 
 
 def change_tag(a, b):
     if strip_marks(a) == strip_marks(b):
+        if a.count("<white>") != b.count("<white>") and a.count("~~") == b.count("~~"):
+            return "  [white text only]"
         return "  [strikethrough only]"
     if b.count("~~") > a.count("~~"):
         return "  [new strikethrough]"
@@ -121,6 +141,54 @@ def _reddish(color):
     return r >= 0xC0 and g <= 0x70 and b <= 0x70
 
 
+# SpreadsheetML theme index -> clrScheme slot (the first two pairs are swapped against the XML order)
+THEME_SLOTS = ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
+
+
+def theme_colors(wb):
+    cached = getattr(wb, "_spec_theme", None)
+    if cached is None:
+        cached = {}
+        scheme = ET.fromstring(wb.loaded_theme).find(".//a:clrScheme", NS) if getattr(wb, "loaded_theme", None) else None
+        for slot in scheme if scheme is not None else ():
+            c = slot[0] if len(slot) else None
+            val = (c.get("lastClr") or c.get("val")) if c is not None else None
+            if val and re.fullmatch(r"[0-9A-Fa-f]{6}", val):
+                cached[slot.tag.split("}")[-1]] = val.upper()
+        wb._spec_theme = cached
+    return cached
+
+
+def _resolved(color, wb):
+    """'RRGGBB' of any openpyxl color: literal, indexed, or theme + tint ("White, Background 1, Darker 15%" = D9D9D9)."""
+    if color is None:
+        return None
+    kind = getattr(color, "type", "rgb")
+    if kind == "rgb":
+        return _rgb(color)
+    if kind == "indexed" and isinstance(color.indexed, int) and color.indexed < len(COLOR_INDEX):
+        return COLOR_INDEX[color.indexed][-6:].upper()
+    if kind == "theme" and wb is not None and isinstance(color.theme, int) and color.theme < len(THEME_SLOTS):
+        base = theme_colors(wb).get(THEME_SLOTS[color.theme])
+        if not base:
+            return None
+        tint = color.tint or 0.0
+        h, l, s = colorsys.rgb_to_hls(*(int(base[i:i + 2], 16) / 255 for i in (0, 2, 4)))
+        l = l * (1 + tint) if tint < 0 else l * (1 - tint) + tint
+        return "".join(f"{round(x * 255):02X}" for x in colorsys.hls_to_rgb(h, l, s))
+    return None
+
+
+def _greyish(rgb):
+    r, g, b = (int(rgb[i:i + 2], 16) for i in (0, 2, 4))
+    return max(r, g, b) - min(r, g, b) <= 0x12 and 0x40 <= min(r, g, b) and max(r, g, b) <= 0xF4
+
+
+def _white(color, wb, floor=0xF0):
+    rgb = _resolved(color, wb)
+    return bool(rgb) and all(int(rgb[i:i + 2], 16) >= floor for i in (0, 2, 4))
+
+
 def marks(cell):
     """Client change markers: red text (often 変更箇所 / new or changed) and a highlight fill."""
     out = []
@@ -134,6 +202,8 @@ def marks(cell):
         # only highlighter yellows (FFFF00, FFFF99, FFF2CC…): pastel blues/greens are table-header styling, not change marks
         if rgb and int(rgb[0:2], 16) >= 0xE0 and int(rgb[2:4], 16) >= 0xE0 and int(rgb[4:6], 16) <= 0xCC:
             out.append(f"fill {rgb}")
+        elif "grey-fill" in HINTS and (grey := _resolved(fill.fgColor, cell.parent.parent)) and _greyish(grey):
+            out.append(f"fill grey {grey}")
     return f" [{', '.join(out)}]" if out else ""
 
 
@@ -142,11 +212,17 @@ def cell_text(cell):
     text = ""
     if v is not None:
         whole = bool(cell.font and cell.font.strike)
+        wb = cell.parent.parent
+        # white text only hides on a white/empty cell; on a dark fill it is a styled heading
+        light = cell.fill is None or cell.fill.fill_type != "solid" or _white(cell.fill.fgColor, wb, 0xE0)
+        white = lambda color: "white-text" in HINTS and light and _white(color, wb)
+        hidden = white(cell.font.color if cell.font else None)
         if isinstance(v, CellRichText):
             # A run with its own font decides its strike; a plain run inherits the cell font
-            text = render([(bool(i.font.strike), i.text) if isinstance(i, TextBlock) else (whole, str(i)) for i in v])
+            text = render([(bool(i.font.strike), i.text, white(i.font.color)) if isinstance(i, TextBlock) else (whole, str(i), hidden)
+                           for i in v])
         else:
-            text = render([(whole, fmt_value(v))])
+            text = render([(whole, fmt_value(v), hidden)])
     if text:
         text += marks(cell)
     if cell.comment is not None and cell.comment.text.strip():
@@ -218,7 +294,36 @@ def walk(el):
             yield from walk(child)
 
 
+def white_el(c, floor=0xF0):
+    """A DrawingML colour element that is white: srgb at or above `floor`, or scheme bg1/lt1 not darkened."""
+    if c is None:
+        return False
+    if c.tag == tag("a", "srgbClr"):
+        return all(int(c.get("val", "000000")[i:i + 2], 16) >= floor for i in (0, 2, 4))
+    lum = c.find("a:lumMod", NS)
+    return c.tag == tag("a", "schemeClr") and c.get("val") in ("bg1", "lt1") and (lum is None or int(lum.get("val", "100000")) >= 95000)
+
+
+def white_run(rpr):
+    """An explicit white run colour; a shape's default text colour is not checked."""
+    fill = rpr.find("a:solidFill", NS) if rpr is not None else None
+    return white_el(fill[0] if fill is not None and len(fill) else None)
+
+
+def light_shape(sp):
+    """White text only hides on an unfilled or white shape; white labels on filled shapes (mock-up buttons) are normal."""
+    sppr = sp.find("xdr:spPr", NS)
+    if sppr is not None and sppr.find("a:noFill", NS) is not None:
+        return True
+    fill = sppr.find("a:solidFill", NS) if sppr is not None else None
+    if fill is not None and len(fill):
+        return white_el(fill[0], 0xE0)
+    ref = sp.find("xdr:style/a:fillRef", NS)
+    return ref is None or ref.get("idx", "0") == "0"
+
+
 def shape_text(sp):
+    hide = "white-text" in HINTS and light_shape(sp)
     paras = []
     for p in sp.iter(tag("a", "p")):
         segs = []
@@ -226,7 +331,7 @@ def shape_text(sp):
             if r.tag == tag("a", "r"):
                 rpr = r.find("a:rPr", NS)
                 struck = rpr is not None and rpr.get("strike") in ("sngStrike", "dblStrike")
-                segs.append((struck, r.findtext("a:t", "", NS)))
+                segs.append((struck, r.findtext("a:t", "", NS), hide and white_run(rpr)))
             elif r.tag == tag("a", "fld"):
                 segs.append((False, r.findtext("a:t", "", NS)))
             elif r.tag == tag("a", "br"):
@@ -597,16 +702,19 @@ def list_tagged(path, tag_text, sheets=None):
 def list_struck(path):
     book = Book(path)
     print(f"workbook: {path} (no old version; struck text = removed)")
+    # with --hints, the client's other deletion marks are listed alongside strikethrough
+    marked = lambda t: "~~" in t or "<white>" in t or " [fill grey " in t
+    label = "items with struck text" + (f" or {'/'.join(sorted(HINTS))} hints" if HINTS else "")
     total = 0
     for name in book.wb.sheetnames:
         rows, shapes, _ = book.sheet(name)
-        lines = [f"  {get_column_letter(c)}{r.where}: {q(t)}" for r in rows for c, t in sorted(r.cells.items()) if "~~" in t]
-        lines += [f"  shape text at {s.where}: {q(s.sig)}" for s in shapes if "~~" in s.sig]
+        lines = [f"  {get_column_letter(c)}{r.where}: {q(t)}" for r in rows for c, t in sorted(r.cells.items()) if marked(t)]
+        lines += [f"  shape text at {s.where}: {q(s.sig)}" for s in shapes if marked(s.sig)]
         if lines:
             total += len(lines)
-            print(heading(book, name, len(lines), "items with struck text"))
+            print(heading(book, name, len(lines), label))
             print("\n".join(lines))
-    print(f"total: {total} items with struck text")
+    print(f"total: {total} {label}")
 
 
 def dump(path):
@@ -621,6 +729,14 @@ def dump(path):
             print("\n".join(lines))
 
 
+def set_hints(value):
+    names = {h.strip() for h in (value or "").split(",") if h.strip()}
+    if names - KNOWN_HINTS:
+        sys.exit(f"unknown --hints {sorted(names - KNOWN_HINTS)} (known: {sorted(KNOWN_HINTS)})")
+    HINTS.clear()
+    HINTS.update(names)
+
+
 def main_args(argv=None):
     ap = argparse.ArgumentParser(usage=__doc__)
     ap.add_argument("workbooks", nargs="+")
@@ -631,7 +747,9 @@ def main_args(argv=None):
     ap.add_argument("--sheet", action="append", help="with --tag: only these sheets")
     ap.add_argument("--json")
     ap.add_argument("--trace")
+    ap.add_argument("--hints", help="opt-in client markers, comma-separated: grey-fill, white-text")
     args = ap.parse_args(argv)
+    set_hints(args.hints)
     if args.tag:
         if len(args.workbooks) != 1:
             sys.exit("--tag takes one workbook")

@@ -1,13 +1,26 @@
 ---
 name: qa-flow
-description: Resume an explicit local task through spec, Q&A, cases, independent audit, optional verification and task closure. Uses revision-bound engine gates; documents-only by default.
+description: Run the whole dev2-workflow for a feature (spec-analyze → qa-questions → testcase-gen → testcase-audit → test-run → report-deploy), stopping at human checkpoints. A feature with a task engine workspace (TASK) resumes from engine `resume` with revision-bound gates; a legacy feature resumes from status.json. With --code <ticket> it also implements the spec in the app (spec-to-code) between the audit and the run. Use when the user wants the full flow for a spec.
+argument-hint: <feature> [spec file] [--code <ticket> [module]]
 ---
 
 # qa-flow
 
-Read `PLUGIN/docs/conventions.md` and `PLUGIN/docs/local-workflow.md`. Input: explicit TASK workspace, feature and
-goal (`analyze | cases | verify | change`). Reuse established values; missing workspace → setup in documents-only mode.
-Every engine call is `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`.
+Read `PLUGIN/docs/conventions.md` and `PLUGIN/docs/local-workflow.md` first. Input: feature slug (+ spec path on first
+run, + new spec file when the client sent a new version), optionally `--code <ticket> [module]`. Resolve WS (conventions);
+no workspace for this repo → run `dev2-workflow:setup` first (documents-only mode needs no runtime).
+
+**Which router.** A feature with an engine workspace (`TASK/task.json`) follows the engine: every engine call is
+`uv run PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`, and approvals, result freshness and closure come only
+from its records. A feature without a TASK follows the legacy flow state (`status.py next`, below). Never let
+`status.json`, an older revision or an earlier conversation stand in for an engine record; `status.py` may mirror the
+step pointer and the code-mode ticket of an engine-tracked feature, but it grants nothing. Code mode (`--code`) is
+recorded with `status.py put code=<ticket>` for either router; an engine task runs spec-to-code once
+`independent_audit_and_approval` has passed and before `plan_run`.
+
+A new spec file given at any point → run `dev2-workflow:spec-diff` first, then continue below.
+
+## Engine tasks
 
 Before routing, ingest all newly supplied inputs: spec changes, late or partial answers, cases edits and coverage reasons.
 Use spec-diff for changed requirements and qa-questions for answer classification; neither is limited to an earlier stage.
@@ -44,3 +57,38 @@ reconcile the latest spec. Retest must include mapped downstream and smoke cases
 At each stop show goal, baseline revision, next action, unresolved/deferred work and **Outputs** with absolute paths.
 Resume with `/dev2-workflow:qa-flow <feature>` and the same TASK. Local completion is sufficient; publication is a separate
 user-requested action and is never part of automatic routing. Do not install, log in or start services to unblock this flow.
+
+## Legacy flow state and code mode
+
+**Code mode** (`--code`): spec → test cases → audit → **app code** → full run → report, in one flow. Record it once —
+`uv run PLUGIN/scripts/status.py put qa/<feature> code=<ticket>` (+ `code_module=<module>`) — and every resume keeps it
+until the report is published. The cases are approved before the code is written, so spec-to-code's own run of the
+affected cases has audited cases to run.
+
+A new spec file given at any point → run `dev2-workflow:spec-diff` first, then continue below.
+Otherwise ask the state script — it reads `status.json` and the feature's files, so it also sees answers that came back
+late, diffs or answers not applied yet and the newest run's review / deploy state:
+`uv run PLUGIN/scripts/status.py next qa/<feature>` → `{"next", "why", "facts"}`. Do what `next` says:
+
+| `next` | do |
+|---|---|
+| `spec-analyze` | `dev2-workflow:spec-analyze`; the team already has test cases → testcase-gen "Existing test cases" (import) |
+| `screenshots` | **checkpoint 0** — list the missing visuals and ask: add them (then resume spec-analyze or spec-diff, which completes only those areas), or continue without them — the areas stay `image: missing` and become questions; then `status.py set qa/<feature> <step> <next waiting_on> notes="continued without screenshots: …"` (spec-analyze → `""`, spec-diff → `testcase-gen`) |
+| `qa-questions:ask` | `dev2-workflow:qa-questions` Mode A (no questions → it goes straight on to testcase-gen) |
+| `client-answers` | **checkpoint 1** — stop (show `facts.open_questions` and how long the flow has waited); continue to testcase-gen only if the dev says so (open questions become assumption cases): `status.py set qa/<feature> qa-questions testcase-gen` |
+| `qa-questions:answers` | `dev2-workflow:qa-questions` Mode B — at any step: answers often come back after the cases or a run |
+| `testcase-gen` | `dev2-workflow:testcase-gen` (generates, or applies the files in `why`); open questions stay assumption cases |
+| `testcase-audit` | coverage gate first: `tc_xlsx.py coverage … --na … --trace …` must exit 0, else back to testcase-gen; then `dev2-workflow:testcase-audit` (partial when `why` lists case ids). **Imported set** (`imported`): coverage is information — show the gaps, don't send it back; ask the dev whether to audit. Skipped → `status.py set qa/<feature> testcase-audit approved notes="audit skipped (imported set)"` |
+| `audit-approval` | **checkpoint 2** — show the audit summary again (testcase-audit step 3) and apply the fixes the dev accepts |
+| `spec-to-code` | code mode: read `PLUGIN/skills/spec-to-code/SKILL.md` and follow it (it is only run on the dev's ask, and `--code` is that ask), with its "Inside qa-flow" inputs. Its plan approval is a checkpoint; it ends with the code uncommitted and a PR description |
+| `code-commit` | **checkpoint** — list the uncommitted files (code + `tests/e2e-playwright/`) and the proposed commit message, and ask: the dev commits them themself, asks you to commit them now, or says to run on the uncommitted tree (the report then names `<sha>+dirty-…`). Commit only on that explicit ask (conventions "Never commit without the dev's permission"); a resume or an earlier OK is not one. Then `status.py set qa/<feature> spec-to-code committed` and go on |
+| `test-run` | `dev2-workflow:test-run`, a full run (**checkpoint 3** fresh local DB and profile checkpoints happen inside) |
+| `verifier` | the run stopped before its verifier: test-run steps 7–8 on `facts.run.path` |
+| `preview-review` | **checkpoint 5** — the preview at `facts.status.preview` dies with the session: serve it again if the URL does not answer (test-run step 8), then ask the one question there |
+| `report-deploy` | `dev2-workflow:report-deploy` (its publish question unless the dev already said "publish" in this conversation) |
+| `done` | report the URL (code mode has ended: the next cycle takes `--code` again). Offer what comes next: `facts.run.pass_ids` → a re-run pass for those fix-plan rows (test-run "Re-run pass"); the devs fixed the app → a new full run in the next result round; a new spec version → spec-diff |
+
+At every stop: print the **Outputs** block of everything produced so far (conventions), make sure the step recorded its
+state (`status.py set`), and tell the dev exactly what you are waiting for and how to resume
+(`/dev2-workflow:qa-flow <feature>`). Never skip a checkpoint on your own, and never publish (deploy) without the dev's
+explicit OK in this conversation.

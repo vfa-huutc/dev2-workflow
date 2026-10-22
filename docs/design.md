@@ -59,7 +59,7 @@ Success = for a new spec, a developer runs the workflow and gets: a Q&A file to 
 
 ## 4. Human checkpoints (mandatory)
 
-0. **During `/spec-analyze`**: for every sheet/area that contains images, shapes, flowcharts or charts (detected from the xlsx drawing parts), the agent lists them (sheet + approx. cell range) and asks the dev to take screenshots and add them to `qa/<feature>/spec/images/`. Analysis of those areas waits for the screenshots; `analysis.md` marks each one as `image: provided` or `image: missing` so nothing is silently skipped.
+0. **During `/spec-analyze`**: for every sheet/area that contains images, shapes, flowcharts or charts (detected from the xlsx drawing parts), the agent lists them (sheet + approx. cell range) and asks the dev to take screenshots and add them to `qa/<feature>/spec/images/`. Analysis of those areas waits for the screenshots; `analysis.md` marks each one as `image: provided` or `image: missing` so nothing is silently skipped. *(Added: the dev may continue without them — missing areas then become Q&A questions, like open questions at checkpoint 1.)*
 1. **After `/qa-questions`**: stop, wait for the Japanese client or PM to answer in the Q&A file. The dev may choose to continue with questions still Open (related cases carry the assumption label).
 2. **After `/testcase-audit`**: a human approves test cases + audit findings before automation runs.
 3. **Before `/test-run`**: the agent reminds the dev to **download the latest client DB dump (dev version) from Azure**. The agent proceeds only after the dev confirms and the agent verifies the dump file exists. Dump age is read from the backup itself (`RESTORE HEADERONLY` backup date), not the local file time; older than 7 days → warn and ask the dev to confirm *(my call, configurable)*. The backup date is recorded in the report.
@@ -67,7 +67,8 @@ Success = for a new spec, a developer runs the workflow and gets: a Q&A file to 
 
 ## 5. Per-feature working folder
 
-Inside the project repo under test (not the plugin repo):
+In the project's **workspace outside git** (originally planned inside the project repo; current layout and paths:
+`docs/conventions.md` "Folder layout in WS"):
 
 ```
 qa/common-cases.md      # project-level common-case checklist (§8a)
@@ -97,7 +98,7 @@ Skills are generic and read `qa/profile.md` for project specifics. Known client 
 (first: `connect`); setup reuses a matching profile and can offer a new one back to the plugin repo. MSSQL is built in;
 other DB engines get a project-local helper + `qa/restore-db.sh` with the same contract, written by setup.
 
-Each project repo has one config file (e.g. `dev2-workflow.config.json` at root) holding project-specific parts; the plugin only reads this:
+Each project has one config file (`dev2-workflow.config.json` in its workspace; keys listed in `skills/setup/SKILL.md`) holding project-specific parts; the plugin only reads this:
 - paths to related repos (FE, BE)
 - how to start the local environment (BE docker-compose, FE start command)
 - how to restore the DB dump into the container (DB type: currently MSSQL 2022)
@@ -146,8 +147,8 @@ Each case has a **stable id** `TC-<feature>-<nnnn>` in a hidden column; re-gener
 ## 9. Automation
 
 - **Environment**: fully local — docker DB (restored from the Azure dump), BE running locally against that DB, FE running locally. Encrypt API called locally.
-- **Pilot stack**: RoboAdvisor FE + `PublicService_BE` (`robo-advisor` module, MSSQL). The BE compose has no DB service, so the plugin ships `templates/docker-compose.mssql.yml` (`mcr.microsoft.com/mssql/server:2022-latest`, same as PublicService_FE e2e CI).
-- **Dump format** *(my call)*: SQL Server `.bak`, restored by `scripts/mssql_restore.sh` (MOVE via FILELISTONLY; backup date read from `msdb` after restore). `.bacpac` not supported yet.
+- **Pilot stack**: RoboAdvisor FE + `PublicService_BE` (`robo-advisor` module, MSSQL). The BE compose has no DB service, so the plugin ships `templates/db/mssql/docker-compose.yml` (`mcr.microsoft.com/mssql/server:2022-latest`, same as PublicService_FE e2e CI; now run once per machine in the shared stack `templates/stack/`).
+- **Dump format** *(my call)*: SQL Server `.bak`, restored by `scripts/restore_mssql.sh` (MOVE via FILELISTONLY; backup date read from `msdb` after restore). `.bacpac` not supported yet.
 - **Runner**: **Playwright** (`@playwright/test`, TypeScript). Chosen over Cypress because it records **video per test** (Cypress records per spec file), produces **trace files** (steps, DOM snapshots, network, console) usable as evidence, has built-in mobile device emulation and an API `request` fixture, and can run SQL directly from Node. Config: mobile device profile (e.g. iPhone, ~375x812, mobile UA to pass RoboAdvisor's mobile-only guard), `video: 'on'`, `trace: 'on'`, `screenshot: 'on'`. Port the useful bits of the existing Cypress setup in `PublicService_FE/cypress` as plain helpers: `generateAuthParam()` (encrypt API call) and MSSQL seed helpers (`mssql` driver). Existing Cypress suites in `PublicService_FE`/`Creka_FE` stay untouched. The plugin ships this skeleton as a template and installs it as `<repo>/tests/e2e-playwright/` (committed with the code; specs `tests/e2e-playwright/specs/<feature>/*.pw.ts`, never `*.spec.ts`) — see docs/tests-in-repo.md. `tests/e2e-playwright/` has its **own `package.json`** so Playwright never touches the app's dependencies. Not wired into the repo's existing CI *(my call)*.
 - **Per type**:
   - UI: Playwright opens the app with the mobile device profile; generate a valid `id80` via the encrypt API, then error variants (missing, empty, 79/81 chars, tampered, older than 48h). Evidence: video + trace + final screenshot + DB before/after.

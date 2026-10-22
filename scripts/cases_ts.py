@@ -7,7 +7,7 @@
 
 In a spec:  import { tc } from './cases.gen';
             test(tc('0007').title, async ({ page }) => { await expectation(tc('0007').expected[0], …) });
-Re-run after every cases.json change (testcase-gen / audit fixes); the file is generated, never edited by hand.
+test-run step 4 re-runs it before every run (cases.json may have changed); the file is generated, never edited by hand.
 """
 import json, re, sys
 from pathlib import Path

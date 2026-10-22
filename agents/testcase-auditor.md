@@ -10,6 +10,8 @@ by that source snapshot, and revision-specific output paths. These identifiers a
 Do not substitute an older dump or a file guessed from its name. Report missing source/visual/formula evidence explicitly.
 Read the spec sheet dumps, extracted pictures and screenshots you are given **yourself** and form your own understanding.
 `~~struck~~` text is a requirement the client removed — flag cases built on it, never ask for cases covering it.
+`<white>…</white>` and ` [fill grey …]` may mark removed or not-required items: the "Spec reading" section of the
+`qa/profile.md` you are given says what they mean (treat them like struck text where it says so); elsewhere they are styling.
 ` [comment: …]` and shape text are spec content too. Do not read any
 `analysis.md` even if you find one.
 

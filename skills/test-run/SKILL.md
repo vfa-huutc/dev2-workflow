@@ -17,19 +17,38 @@ may supply its output; the engine itself does not dispatch it. Sections 1–5 ar
 only after the relevant local resources/actions are authorized and available. Missing capabilities block runtime only.
 For an attached runner, use its agreed reset/start contract rather than resetting unrelated services.
 Record `git status --short` of every repo in `config.repos` before starting; check it is unchanged at the end (step 7).
-Use finalized cases from the engine, with an exact selected-case subset for collection; an imported team sheet
+Engine task: use finalized cases from the engine, with an exact selected-case subset for collection; an imported team sheet
 (testcase-gen "Existing test cases") goes through the same ingest/finalize/audit gates before a run is recorded. `RUN` is a
-unique folder under `TASK/runs/` so record-run can validate its local evidence. Keep previous runs and their evidence
-immutable. One plan per run: never reuse a `selection_id` or a run folder for another execution; plan again for a rerun.
+unique folder under `TASK/runs/`; one plan per run: never reuse a `selection_id` or a run folder for another selection.
+Legacy feature: needs `qa/<feature>/cases.json` (generated and approved after the audit, or imported with the dev's OK);
+missing → `/dev2-workflow:testcase-gen` first; `RUN` = absolute path `qa/<feature>/run-<yyyymmdd-hhmm>`.
+Keep previous runs and their evidence immutable.
+**Subset run** (optional input: case ids, e.g. the cases in an applied stamp, or those a code change affects): steps 4–7
+cover only those cases, step 5 adds `-g "<id>|<id>…"`, collect gets `--only` (engine task: plan `affected`/`changed`
+instead — the selection is the subset) and the flow state stays as it is (the feature's full run is still to come). The
+run tests the checkouts named in `config.start_apps` — when the code to verify is in another checkout or worktree, say so
+and stop.
+**Re-run pass** (input: an existing full run, and case ids — default its fix-plan rows `test script` / `evidence gap` /
+`environment`, listed by `status.py next` as `pass_ids`): the next pass of the same run, so its report stays one complete
+run. Test-side fixes only: the app commits and dump must be the run's own (`meta.json`); the app changed or a newer dump
+→ a new full run instead. `RUN` = that run, `<n>` = the next pass number (pass 1 is the first run, `pw-report.json`).
+Engine task: a pass is allowed while that run is the newest recorded selection; once a newer selection was recorded the
+folder is immutable and the fixes go into a new plan and folder. Steps 1–3 as usual (restore the run's dump again),
+step 4 applies the fix-plan rows, step 5 adds `PW_PASS=-pass<n>` and `-g "<id>|<id>…"`, step 6 collects without `--only`
+(every pass merged; keep `meta.json`), step 7 as "Re-run pass" there, steps 7b–8 as usual — the review starts again.
 
 ## 1. Checkpoint 3 — fresh local DB (every run)
 Stop the project's running apps first (a DB recreated under a running app breaks its connection pool); step 2 starts them.
 Bring up the DB (`config.db.compose`), then by `config.db.source`:
-- **`dump`**: tell the dev "Download the latest **dev** DB dump (`config.db.dump_hint`) and give me the path."
+- **`dump`**: when `qa/last-dump.json` (`{"path", "backup_date"}`) names a file that still exists and is within
+  `config.db.max_age_days`, ask "Reuse `<path>` (backup `<date>`, `<n>` days old), or give me a newer dump?" — repeated
+  runs need a fresh restore, not a fresh download. Otherwise tell the dev "Download the latest **dev** DB dump
+  (`config.db.dump_hint`) and give me the path."
   Do not continue until they answer and the file exists. Restore with `config.db.restore`:
   `builtin:<type>` → `PLUGIN/scripts/restore_<type>.sh <container> <dump> <db.name>` (`mssql`, `mysql`, `postgres`);
   any other value is a project script path called with the same three args. Read `BACKUP_FINISH_DATE`; older than
   `config.db.max_age_days` (or `unknown`) → warn and ask the dev to confirm or fetch a newer dump. `dump_date` = that date.
+  Write `qa/last-dump.json` with the path and that date.
 - **`migrate`**: run `config.db.migrate` (`qa/migrate.sh`: it recreates this project's databases from scratch — own compose
   project `down -v && up`, or drop + create on the shared stack — then runs the schema/migrations and base seed)
   (migrations + base seed). `dump_date` = `"migrate @ <BE short sha>"`.
@@ -81,24 +100,31 @@ Run the authorized local runner for **exactly** the plan's selected IDs. For the
 `cd <tests.repo>/tests/e2e-playwright && RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test --grep "<escaped exact selected-ID pattern>"`
 (retries=1 → flaky detection). Do not execute deferred cases silently or collect them as if they ran.
 **One pass, results as they are.** A failing case is a result of the run — do not loop fix → re-run inside it. Every
-non-OK case goes into the fix plan (step 7b) and is fixed in the next round. Only exception: a **broken environment**
-(app not up, login impossible, every test failing the same way) is not a result — fix the environment and run again
-before anything is collected.
+non-OK case goes into the fix plan (step 7b) and is fixed in a re-run pass or the next run. Only exception: a **broken
+environment** (app not up, login impossible, every test failing the same way) is not a result — fix the environment and
+run again before anything is collected.
 Per-test state outside the DB (rate-limit counters, caches, queues) → reset it in the spec's `beforeEach` with the
 command `qa/profile.md` lists under "Reset hooks".
-Next round, after fixing scripts from the fix plan, plan again and re-run only those cases in a **new** run folder (a
-recorded folder is immutable once a newer selection exists). `PW_PASS=-rerun1 … playwright test -g "<TC id>"` passes in
-the same folder are allowed only before that folder is recorded (each pass keeps its own evidence; `collect` merges
-them, newest result per TC wins). Script fixes may change locators, waits and seed data — **never** an expectation's text or
-the strength of its assertion. List them in `$RUN/notes.md`. A real app/spec mismatch stays NG.
+Script fixes from the fix plan go into a **re-run pass** (top): `PW_PASS=-pass<n> … playwright test -g "<ids>"` in the
+same run folder (each pass keeps its own evidence; `collect` merges them, newest result per TC wins). Never a new run
+folder for a few cases: without `--only` every other case becomes `Not test`, with it the run is a subset report-deploy
+never publishes (engine task: a new plan selects exactly the retest cases instead). Script fixes may change locators,
+waits and seed data — **never** an expectation's text or the strength of its assertion. List them in `$RUN/notes.md`.
+A real app/spec mismatch stays NG.
 
 ## 6. Collect
-- Write `$RUN/meta.json`: include `feature`, `round`, `dump_date`, authorized tested commit IDs, and the plan's exact
-  `selection_id`, `baseline_revision`. Record measured `elapsed_seconds` (required for a budgeted run).
-  (ask the dev which round: 1 = first result block, 2 = second, … as `testcase_layout.rounds` lists them).
-- `uv run PLUGIN/scripts/run_results.py collect $RUN <selected-cases.json> --meta $RUN/meta.json`.
-  The selected input retains the finalized case semantics/revisions. The collector creates schema v2 with immutable
-  case snapshots, `run_id`, `run_revision`, case/result revisions and evidence hashes. Inspect quarantine/errors;
+- Write `$RUN/meta.json`: `{"feature", "round", "dump_date": BACKUP_FINISH_DATE, "commits": {"FE": git short sha, "BE": …}, "run": "<run dir name>"}`
+  plus, for an engine task, the plan's exact `selection_id`, `baseline_revision` and the measured `elapsed_seconds`
+  (required for a budgeted run). `round` = the Excel result block, 1 = 1ST TEST, 2 = 2ND TEST, … as
+  `testcase_layout.rounds` lists them: ask the dev on a full run — default the previous full run's round, the next one once
+  the devs have fixed the app; a subset run is never written to the Excel, so leave it out; a re-run pass keeps the run's `meta.json`.
+  A repo with uncommitted changes outside `tests.dir` (`git -C <repo> status --porcelain -- . ':(exclude)<tests.dir>'`)
+  gets `<sha>+dirty-<8 chars of: git -C <repo> diff HEAD -- . ':(exclude)<tests.dir>' | shasum>`, so the report never
+  names a commit that is not what ran.
+- `uv run PLUGIN/scripts/run_results.py collect $RUN <selected-cases.json | qa/<feature>/cases.json> --meta $RUN/meta.json`
+  (subset run: `--only <ids joined by ,>`). The selected input retains the finalized case semantics/revisions. The
+  collector creates schema v2 with immutable case snapshots, `run_id`, `run_revision`, case/result revisions and evidence
+  hashes; a case whose execution and evidence did not change keeps its verdict across passes. Inspect quarantine/errors;
   duplicate, unexpected or malformed entries are not successful coverage.
 
 ## 7. Expectation verifier (separate agent — mandatory, see conventions)
@@ -110,21 +136,29 @@ Verify cases selected by `execution_status: OK|Flaky`; collect deliberately leav
 verification. The verifier JSON must use `schema_version:2`, matching `run_id`/`run_revision`, and per case matching
 `id`/`case_revision`/`result_revision` plus `verdict` and `reason`. Never reuse an old verdict after a rerun or evidence
 change. A strict engine gate is not proof that host subagent dispatch has been tested.
-One verifier pass per run: its Pending cases stay Pending in this report (never OK without evidence); the missing
+More than 25 OK/Flaky cases → one verifier per group of about 25 (cases of one spec item together), all dispatched in one
+message, each with its case ids and its own output `$RUN/verdicts-<n>.json`; apply them together:
+`uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts-*.json` (a packet names only the cases it judged; a later
+file wins per case; every packet carries the current `run_revision`).
+One verifier per pass: its Pending cases stay Pending in this report (never OK without evidence); the missing
 evidence goes into the fix plan (step 7b).
-Then `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK record-run $RUN` and `resume`.
+**Re-run pass**: collect kept the verdicts of the cases that did not change and dropped those of the re-run cases.
+Dispatch the verifier for the re-run cases that are now OK/Flaky only, output `$RUN/verdicts-pass<n>.json` (a packet of
+the current `run_revision`; older packets are refused) and apply it: a re-run case without its own verdict stays `Pending`.
+Engine task: then `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK record-run $RUN` and `resume`.
 Late verdicts and metadata edits keep the execution's original order and cannot supersede a newer failure.
 If resume returns `reconcile_run`, inspect its `run_sync` paths/reasons: repair changed evidence or collect/verify the
 current execution, then record that directory again. Manual OK cannot bypass this gate. A stale baseline/selection
 requires a new current plan/run. After patch approval, verify the entire bound primary/downstream/smoke scope.
 Budget exhaustion remains incomplete; NG/Pending/Not test go to triage or explicit manual evidence intake, not automatic OK.
 
-## 7b. Fix plan for the next round → `$RUN/fix-plan.md`
+## 7b. Fix plan → `$RUN/fix-plan.md`
 One row per case that is not OK: `| TC id | status | cause | what to fix | who |`, cause one of
 `app / spec mismatch` (real finding → report to dev / client), `test script` (locator, wait, seed, wrong assertion →
 QA fixes the spec), `evidence gap` (verifier Pending → attach `shot()` / snapshot), `environment` (stub, data, service
 missing), `question` (needs a Q&A answer → add to qa.json), `not automatable` (Not test: why, and how a manual check is
-done). Start each next round by applying the `test script` / `evidence gap` rows, then plan and re-run those cases.
+done). The `test script` / `evidence gap` / `environment` rows are the next re-run pass; `app / spec mismatch` rows are
+re-tested in the next full run once the devs fix the app. A pass rewrites the rows of the cases it re-ran.
 The report shows this file in its own section, so reviewers see what is already planned.
 
 Stop the app processes you started. Compare `git status --short` of every repo with the start: the only allowed difference
@@ -137,19 +171,25 @@ Expected column and commit them on their branch (do not commit unless the dev as
 - Serve it **locally only** in the background (videos/traces need http, not file://):
   `python3 -m http.server <port> --bind 127.0.0.1 --directory $RUN/report` — pick a free port (e.g. 8780+), keep it running.
 - Open `http://127.0.0.1:<port>/` for the dev (the app's browser pane if available) and print the link.
-- **Stop here.** Ask the dev to review the report and the fix plan (NG / Pending / Not test / Flaky reasons and causes,
-  evidence of a few OK cases). Follow engine `resume`: resolve issues/retest or complete manual evidence as
-  `local-workflow.md` defines. No app/source patch is applied by the engine.
-- A report with NG / Pending may still be published on the dev's request through `/dev2-workflow:report-deploy`
-  (Cloudflare, VFA account, behind Access) — the fix plan says what happens next. Never deploy from this skill, and
-  publication never substitutes for engine completion.
-- When `next_action` is `close_local`, obtain review and call
-  `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK close --actor <human>`.
-  Close writes local completion HTML/summary and an Excel result export independently of publication. Show writeback
-  skips/stale history and distinguish documents-only `analyze/cases` completion from verified test execution.
-
-Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
-local report `report/index.html` + preview URL, `fix-plan.md`, generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
+- Legacy feature, full runs and re-run passes (a subset run leaves it as it was):
+  `uv run PLUGIN/scripts/status.py set qa/<feature> test-run "local report review" run=<run dir name> preview=<url>`
+- Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
+  local report `report/index.html` + preview URL, `fix-plan.md`, generated spec files in the repo
+  (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
+- **Stop here** and ask one question: **"Reviewed — publish now?"** (review the report and the fix plan: NG / Pending /
+  Not test / Flaky reasons and causes, evidence of a few OK cases; a report with NG / Pending is deployable — the fix plan
+  says what happens next):
+  - publish → `uv run PLUGIN/scripts/status.py run $RUN reviewed`, then `/dev2-workflow:report-deploy` — this answer is
+    its publish OK (Cloudflare, VFA account, behind Access);
+  - reviewed, publish later → `status.py run $RUN reviewed` only;
+  - not yet / something to fix → leave it; script fixes go into a re-run pass.
+  A subset run is never published: ask only whether it is reviewed. Never deploy from this skill, and publication never
+  substitutes for engine completion.
+- Engine task: follow `resume` — resolve issues/retest or complete manual evidence as `local-workflow.md` defines (no
+  app/source patch is applied by the engine). When `next_action` is `close_local`, obtain review and call
+  `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK close --actor <human>`. Close writes local completion
+  HTML/summary and an Excel result export independently of publication. Show writeback skips/stale history and
+  distinguish documents-only `analyze/cases` completion from verified test execution.
 
 Return TASK, current baseline, engine next action and local completion paths if complete. A legacy status.json may
 mirror the preview URL but never authorizes approval, result freshness or closure.

@@ -13,7 +13,9 @@ first analysis: run `/dev2-workflow:spec-analyze` instead. A new spec may arrive
 including after approval/run/closure; ingest it before resume and never reuse prior approval by filename or stable TC id.
 
 1. Copy the new file into `qa/<feature>/spec/` with a unique version/file name (keep prior source bytes) and dump it:
-   `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
+   `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>` (+ `--hints` when
+   `config.spec_hints` is set, here and in step 2 — conventions "Spec hints"; a cell that only turned grey or white is
+   tagged `[white text only]` or shows the new ` [fill grey …]` marker: check it against profile "Spec reading")
    (non-Excel specs: read old and new side by side page by page instead of steps 2–3's script).
 2. **Content diff** with `spec_diff.py` (engine by Long: rows aligned by content, strikethrough-, comment-, shape- and
    picture-aware; never diff by cell coordinate):
@@ -38,11 +40,14 @@ including after approval/run/closure; ingest it before resume and never reuse pr
    trace belongs to finalize, not an in-place edit. Do **not** edit `cases.json`; `/dev2-workflow:testcase-gen` applies the actions (it reads
    `spec-diff-*.md` not yet applied and marks the file `applied` at the end).
 6. New questions → append to `qa.json` and run the `/dev2-workflow:qa-questions` write step.
-7. Call engine `resume`; route impacted cases to testcase-gen. An impacted case retained unchanged needs an explicit
+7. Engine task: call `resume`; route impacted cases to testcase-gen. An impacted case retained unchanged needs an explicit
    `reconcile` keep decision with reason and matching `input_revision` (local-workflow.md); a Markdown `applied` marker
    alone is not proof. If another spec arrives before finalize, edits/keep decisions for the intermediate spec do not
    reconcile the latest input. Finalize after current case updates. Refresh proposal and patch reviews against the new
    baseline before any issue retest. Issues whose primary cases are all obsolete have an explicit `retire-issue` route;
    obsolete smoke IDs require `configure-selection`, actor/reason/current revision, then finalize and reapprove.
-   Print **Outputs**: diff report/JSON, new dump, analysis, spec input,
-   TASK baseline and impacted case IDs.
+   Legacy feature: `uv run PLUGIN/scripts/status.py set qa/<feature> spec-diff testcase-gen version=<ver>` — or
+   `… spec-diff screenshots version=<ver>` while step 2's screenshots are missing: list them and ask the dev to add them
+   (then finish the changes they cover) or continue without them (those changes become new questions; `… spec-diff
+   testcase-gen` with `notes=`).
+   Print **Outputs**: diff report/JSON, new dump, analysis, spec input, TASK baseline and impacted case IDs.

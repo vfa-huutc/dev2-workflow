@@ -97,7 +97,7 @@ def main():
     (run / "fix-plan.md").write_text("| TC-buy-0003 | NG | test script | wait for the toast | QA |\n")
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.report(run)
-    assert "Fix plan (next round)" in (run / "report/index.html").read_text() and "wait for the toast" in (run / "report/index.html").read_text()
+    assert "<h2>Fix plan</h2>" in (run / "report/index.html").read_text() and "wait for the toast" in (run / "report/index.html").read_text()
     assert "evidence/TC-buy-0001/output_s3_qa-hulft_develop_%E4%BE%9D%E9%A0%BC_46B1051-20261120.txt" in page
     assert "<pre>a,b</pre>" in page and "connectSecApp://x" in page  # text/json evidence is inline, not a download
     import re as _re
@@ -121,6 +121,62 @@ def main():
         run_results.collect(run, d / "cases.json")
     got = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
     assert got["TC-buy-0004"]["status"] == "Flaky" and got["TC-buy-0004"]["verified"] == "confirmed"
+    # an unchanged case keeps its verdict when another case changes; "pass" names the report a result came from
+    report["suites"][0]["suites"][0]["specs"][0]["title"] = "TC-buy-0001 ok"
+    (run / "pw-report.json").write_text(json.dumps(report))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run, d / "cases.json")
+    collected = json.loads((run / "results.json").read_text())
+    got = {c["id"]: c for c in collected["cases"]}
+    assert got["TC-buy-0004"]["status"] == "Flaky" and got["TC-buy-0004"]["verified"] == "confirmed", got["TC-buy-0004"]
+    assert got["TC-buy-0001"]["status"] == "Pending" and got["TC-buy-0001"]["pass"] == "pw-report.json"
+    def packet(*ids, verdict="confirmed", reason="checked"):
+        return {**{k: collected[k] for k in ("schema_version", "run_id", "run_revision")},
+                "cases": [{**{k: got[i][k] for k in ("id", "case_revision", "result_revision")}, "verdict": verdict, "reason": reason}
+                          for i in ids]}
+    # split verifiers: one packet per agent, applied together; a later file wins per case
+    (d / "v1.json").write_text(json.dumps(packet("TC-buy-0001")))
+    (d / "v2.json").write_text(json.dumps(packet("TC-buy-0004", verdict="unconfirmed", reason="mail cut off")))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.main(["verdicts", str(run), str(d / "v1.json"), str(d / "v2.json")])
+    res2 = json.loads((run / "results.json").read_text()); got = {c["id"]: c for c in res2["cases"]}
+    assert got["TC-buy-0001"]["status"] == "OK" and got["TC-buy-0004"]["status"] == "Pending" and "mail cut off" in got["TC-buy-0004"]["reason"]
+    assert {Path(f).name for f in res2["verifier"]["files"]} >= {"v1.json", "v2.json"}, res2["verifier"]  # every packet of this revision is kept
+    # a re-run pass changes only the cases it ran: they lose their verdict, the rest keep it; stale packets are refused
+    pass2 = {"suites": [{"specs": [{"title": "TC-buy-0004 flaky", "tests": [{"status": "expected", "annotations": [], "results": [
+        res("passed", [("EXP: Error screen", False)], [{"name": "screenshot", "path": str(shot)}])]}]}]}]}
+    (run / "pw-report-pass2.json").write_text(json.dumps(pass2))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run, d / "cases.json")
+    res3 = json.loads((run / "results.json").read_text()); got = {c["id"]: c for c in res3["cases"]}
+    assert res3["run_revision"] != res2["run_revision"]
+    assert got["TC-buy-0001"]["status"] == "OK" and got["TC-buy-0001"]["verified"] == "confirmed"
+    assert got["TC-buy-0004"]["status"] == "Pending" and got["TC-buy-0004"]["execution_status"] == "OK"
+    assert got["TC-buy-0004"]["pass"] == "pw-report-pass2.json" and "verified" not in got["TC-buy-0004"]  # verdict dropped with the re-run
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_results.verdicts(run, [d / "v1.json", d / "v2.json"])  # packets of the previous revision
+        raise AssertionError("stale packets must be refused")
+    except ValueError as e:
+        assert "run_revision" in str(e), e
+    collected = res3
+    (d / "v-pass2.json").write_text(json.dumps(packet("TC-buy-0004")))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.verdicts(run, [d / "v-pass2.json"])
+    got = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
+    assert got["TC-buy-0004"]["status"] == "OK" and got["TC-buy-0001"]["status"] == "OK", got
+    # subset run (--only): other cases are ignored, not Not test and not quarantined; coverage speaks only for their items
+    (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-1", "title": "a", "tc": ["TC-buy-0001"]},
+                                                        {"id": "S-2", "title": "b", "tc": ["TC-buy-0006"]}]}))
+    sub = d / "run-sub"; sub.mkdir(); (sub / "pw-report.json").write_text(json.dumps(report))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.main(["collect", str(sub), str(d / "cases.json"), "--only", "TC-buy-0001,TC-buy-0003,TC-buy-0009"])  # 0009 obsolete
+        run_results.report(sub, d / "trace.json")
+    subset = json.loads((sub / "results.json").read_text())
+    assert [c["id"] for c in subset["cases"]] == ["TC-buy-0001", "TC-buy-0003"] and subset["only"] == ["TC-buy-0001", "TC-buy-0003"]
+    assert not subset["quarantined"], subset["quarantined"]
+    page = (sub / "report/index.html").read_text()
+    assert "Spec coverage (subset run: 2 cases)" in page and "1/1 spec items" in page, page[page.find("Spec coverage"):][:200]
     print("ok")
 
 

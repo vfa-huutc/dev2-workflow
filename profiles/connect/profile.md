@@ -2,6 +2,15 @@
 
 Copied to `qa/profile.md` by setup. `test-run` and `testcase-gen` read it for project specifics.
 
+## Spec reading
+`spec_hints: ["grey-fill", "white-text"]` makes the dumps show the JP 設計 workbooks' marks besides strikethrough:
+- **Grey fill on a data row = not required** (不要; e.g. エラー rows, API request-table rows such as `apitrflg` since
+  1009): nothing to build or test. No case for it — `coverage.md` gets `- <S-id> all: n/a — not required (grey, <cell>)`,
+  or the case drops just that row's condition — and no Q&A question.
+- Grey that labels the table rather than a requirement is layout: header rows (エラー header `F2F2F2`), flow section
+  titles and group numbers (`D9D9D9`).
+- White (`bg1`) text in a drawing shape = removed, like strikethrough.
+
 ## Auth (how a test gets into the app)
 - The native app opens the webview with `?id=<id80>&wolfSessionKey=<key>`; the FE sends `id-key = id80(80) + wolfSessionKey(56)`.
 - Valid `id80` = GraphQL `encrypt(sessionKey, inputString)` → `helpers/auth.ts` `encrypt()`; launch URL via `launchUrl()`.
