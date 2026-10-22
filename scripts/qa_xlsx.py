@@ -12,7 +12,11 @@ questions.json: {"questions": [{"no": "Q-001", "target": "...", "spec_ref": "...
   "question": {"ja": "...", "en": "..."}, "assumption": "...", "priority": "High", "impacted_tc": "TC-...; TC-...",
   "items": ["S-01-03"]}]}   # spec items the question is about (links trace.json before cases exist)
 
-Rows are matched by No. Answer / answerer / date / status written by humans are never overwritten.
+Rows are matched by No. Answer / answerer / date / status written by humans are never overwritten: a JSON answer that
+differs from a non-empty answer cell is a conflict and the export is refused, unless the question carries
+"answer_update": {"actor", "reason", "replaces": "<the workbook answer being replaced>"} quoting exactly the cell it
+overrides (an answer copied from the client's own workbook, for example). The update is one-shot: once applied it is a
+no-op, and a newer client answer in the cell makes the same update a conflict again — read the workbook and merge first.
 """
 import json, sys
 from pathlib import Path
@@ -77,10 +81,25 @@ def write(src, out, langs=("ja", "en")):
         if r is None:
             r, nxt = nxt, nxt + 1
             q.setdefault("status", "Open")
+        cell_answer = str(ws.cell(r, COL["answer"]).value or "").strip()
+        json_answer = str(q.get("answer") or "").strip()
+        update = q.get("answer_update") if isinstance(q.get("answer_update"), dict) else None
+        if update and (not update.get("actor") or not str(update.get("reason", "")).strip() or "replaces" not in update):
+            raise ValueError(f"{q['no']}: answer_update requires actor, reason and replaces (the workbook answer it overrides)")
+        replacing = bool(update) and bool(json_answer) and json_answer != cell_answer
+        if replacing and str(update["replaces"] or "").strip() != cell_answer:
+            raise ValueError(f"{q['no']}: answer_update.replaces does not match the workbook answer {cell_answer!r}; "
+                             "the workbook may hold a newer client answer — read it and merge first")
+        if cell_answer and json_answer and json_answer != cell_answer and not replacing:
+            raise ValueError(f"{q['no']}: workbook answer differs from the JSON answer; keep the workbook answer "
+                             "or supply answer_update with actor, reason and replaces to override it")
         for key in COL:
             cur = ws.cell(r, COL[key]).value
-            # human cells are never overwritten — except Answered → Closed once the agent has processed the answer
-            if key in HUMAN and cur not in (None, "") and not (key == "status" and cur == "Answered" and q.get("status") == "Closed"):
+            # human cells are never overwritten — except Answered → Closed once the agent has processed the answer,
+            # and an explicit answer_update that replaces the answer, answerer and status together
+            if replacing and key in HUMAN:
+                pass
+            elif key in HUMAN and cur not in (None, "") and not (key == "status" and cur == "Answered" and q.get("status") == "Closed"):
                 continue
             if key in q:
                 c = ws.cell(r, COL[key], q[key])

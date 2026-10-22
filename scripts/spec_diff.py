@@ -50,7 +50,7 @@ import openpyxl
 warnings.filterwarnings("ignore", message="DrawingML support is incomplete", category=UserWarning)
 from openpyxl.cell.rich_text import CellRichText, TextBlock
 from openpyxl.styles.colors import COLOR_INDEX
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import get_column_letter, column_index_from_string
 
 PAIR_LIMIT = 2500  # beyond this many comparisons in one block, pair items by position
 RENAME_SIMILARITY = 0.5  # share of distinct cell text two sheets need in common to count as a rename
@@ -66,6 +66,11 @@ NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
 }
+
+
+# Keep the original prefixes when drawing XML is serialized again (stdlib ElementTree would emit ns0/ns1).
+for _prefix in ("xdr", "a"):
+    ET.register_namespace(_prefix, NS[_prefix])
 
 
 def tag(prefix, name):
@@ -430,12 +435,14 @@ def diff_rows(old, new, records=None):
             lines.append(f"  - old row {o.where} removed: {row_summary(o)}")
             if records is not None:
                 records.append({"kind": "row removed", "old_ref": f"row {o.where}", "new_ref": None,
-                                "old": row_summary(o), "new": None, "tag": "", "old_row": o.where})
+                                "old": row_summary(o), "new": None, "tag": "", "old_row": o.where,
+                                "columns": sorted(o.cells)})
         elif n and n.cells:
             lines.append(f"  + row {n.where} added: {row_summary(n)}")
             if records is not None:
                 records.append({"kind": "row added", "old_ref": None, "new_ref": f"row {n.where}",
-                                "old": None, "new": row_summary(n), "tag": "", "old_row": anchor.get(n.where)})
+                                "old": None, "new": row_summary(n), "tag": "", "old_row": anchor.get(n.where),
+                                "columns": sorted(n.cells)})
     return lines
 
 
@@ -468,6 +475,18 @@ class Book:
         self.path = path
         # data_only: show cached formula results like Excel does, not "=SUM(...)"
         self.wb = openpyxl.load_workbook(path, rich_text=True, data_only=True)
+        # openpyxl cannot calculate formulas. Preserve missing caches explicitly instead of
+        # presenting a formula-only requirement as an empty cell or an unchanged sheet.
+        formulas = openpyxl.load_workbook(path, rich_text=True, data_only=False)
+        self.formula_gaps = []
+        for ws in formulas:
+            for row in ws:
+                for cell in row:
+                    if cell.data_type == "f" and self.wb[ws.title][cell.coordinate].value is None:
+                        formula = str(cell.value)
+                        self.wb[ws.title][cell.coordinate] = f"[UNCALCULATED FORMULA: {formula}]"
+                        self.formula_gaps.append({"sheet": ws.title, "ref": cell.coordinate, "formula": formula})
+        formulas.close()
         self.zip = zipfile.ZipFile(path)
         self.parts = sheet_parts(self.zip)
         self._cache = {}
@@ -544,19 +563,31 @@ def extract_pictures(changes):
 
 
 def ranges(ref):
-    """'B46–C52, B334–C336' -> [(46, 52), (334, 336)]"""
+    """Parse cell rectangles, preserving columns as well as rows."""
     out = []
     for part in re.split(r"[,;]\s*", ref or ""):
-        rows = [int(x) for x in re.findall(r"[A-Z]+(\d+)", part)]
-        if rows:
-            out.append((min(rows), max(rows)))
+        cells = re.findall(r"\$?([A-Z]+)\$?(\d+)", part.upper())
+        if cells:
+            cols = [column_index_from_string(c) for c, _ in cells]
+            rows = [int(r) for _, r in cells]
+            out.append((min(cols), min(rows), max(cols), max(rows)))
     return out
 
 
 def annotate(records, trace_items):
     for r in records:
         row = r.get("old_row")
-        r["items"] = [i["id"] for i in trace_items if row and any(a <= row <= b for a, b in ranges(i.get("ref")))]
+        source = r.get("old_sheet", r.get("sheet"))
+        rects = ranges(r.get("old_ref"))
+        if not rects and row:
+            rects = [(c, row, c, row) for c in r.get("columns", [])]
+        r["items"] = [i["id"] for i in trace_items if source and i.get("sheet") == source and (
+            r["kind"] in ("sheet removed", "sheet renamed") or any(
+                a <= y and x <= b and c <= z and w <= d
+                for a, c, b, d in ranges(i.get("ref")) for x, w, y, z in rects))]
+        unscoped = [i["id"] for i in trace_items if not i.get("sheet")]
+        if unscoped:
+            r["annotation_warnings"] = {"unscoped_trace_ids": unscoped}
 
 
 def write_json(path, records, trace=None):
@@ -584,6 +615,7 @@ def diff_sheet_pair(old_path, new_path, old_sheet, new_sheet, pictures=False, js
     print(f"total: {len(lines)} changed lines")
     for r in records:
         r["sheet"] = new_sheet
+        r["old_sheet"], r["new_sheet"] = old_sheet, new_sheet
     if json_out:
         write_json(json_out, records, trace)
     if pictures and pics:
@@ -593,7 +625,8 @@ def diff_sheet_pair(old_path, new_path, old_sheet, new_sheet, pictures=False, js
 def diff_workbooks(old_path, new_path, pictures=False, json_out=None, trace=None):
     old, new = Book(old_path), Book(new_path)
     old_names, new_names = old.wb.sheetnames, new.wb.sheetnames
-    all_records = []
+    all_records, picture_changes = [], []
+    total = 0
     removed = [n for n in old_names if n not in new_names]
     added = [n for n in new_names if n not in old_names]
     renames = match_renames(old, new, removed, added)
@@ -601,21 +634,39 @@ def diff_workbooks(old_path, new_path, pictures=False, json_out=None, trace=None
     print(f"old: {old_path}\nnew: {new_path}")
     for n, (o, score) in renames.items():
         print(f"sheet renamed: {o} -> {n} ({score:.0%} of text shared)")
+        all_records.append({"kind": "sheet renamed", "sheet": n, "old_sheet": o, "new_sheet": n,
+                            "old_ref": None, "new_ref": None, "old": o, "new": n, "tag": "", "old_row": None})
+        total += 1
     for o in removed:
         if o not in renamed_from:
             hints = [n for n in added if n not in renames and (base_name(o) in n or base_name(n) in o)]
             hint = f" (possible rename, content differs: {', '.join(hints)})" if hints else ""
             print(f"sheet removed: {o}{hint}")
+            old_rows, old_shapes, old_pics = old.sheet(o)
+            records = [{"kind": "sheet removed", "old_ref": None, "new_ref": None,
+                        "old": o, "new": None, "tag": "", "old_row": None}]
+            lines = diff_rows(old_rows, [], records)
+            lines += diff_drawn(old_shapes, [], "shape text", records=records)
+            pics = []
+            lines += diff_drawn(old_pics, [], "picture", pics, records)
+            for r in records:
+                r.update(sheet=o, old_sheet=o, new_sheet=None)
+            all_records += records
+            picture_changes += [(o, a, b) for a, b in pics]
+            total += len(lines) + 1
     for n in added:
         if n not in renames:
             print(f"sheet added: {n}")
-    total, picture_changes = 0, []
+            all_records.append({"kind": "sheet added", "sheet": n, "old_sheet": None, "new_sheet": n,
+                                "old_ref": None, "new_ref": None, "old": None, "new": n, "tag": "", "old_row": None})
+            total += 1
     for name in new_names:
         source = name if name in old_names else renames.get(name, (None,))[0]
         pics, records = [], []
         lines = sheet_lines(old, source, new, name, pics, records)
         for r in records:
             r["sheet"] = name
+            r["old_sheet"], r["new_sheet"] = source, name
         all_records += records
         picture_changes += [(name, o, n) for o, n in pics]
         if lines:

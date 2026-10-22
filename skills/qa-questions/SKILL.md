@@ -36,7 +36,10 @@ and go on to `/dev2-workflow:testcase-gen` — there is nothing to wait for.
 1. `uv run PLUGIN/scripts/qa_xlsx.py read qa/<feature>/QA_<feature>.xlsx` — work on rows whose answer `qa.json` does not
    hold yet (new or changed; the client may leave the status `Open`) — `status.py next` lists them as `answers_new`.
    If the client answered in their own workbook instead, read it with `uv run PLUGIN/scripts/spec_diff.py --dump <file>`
-   (cells, comments, shapes, struck text) and copy each answer into `qa.json` against its Q id.
+   (cells, comments, shapes, struck text) and copy each answer into `qa.json` against its Q id. When that Q already has
+   an answer cell in `QA_<feature>.xlsx`, the writer refuses the conflict unless the question carries
+   `answer_update: {actor, reason, replaces: "<the workbook answer being replaced>"}`; it is one-shot, and a newer
+   client answer in the cell makes the same update a conflict again — read the workbook and merge first.
 2. Classify each answer (conventions `qa-answers-<date>.md`): its `class` (decided / pending / dropped / conflict) and,
    against its `assumption`, **confirms** / **contradicts** / **partial** (quote the answer).
 3. For each answered question:

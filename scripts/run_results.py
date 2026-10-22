@@ -305,24 +305,33 @@ def report(run_dir, trace_path=None):
         if res.get("only"):  # a subset run speaks only for the spec items its cases trace to
             items = [i for i in items if set(i.get("tc") or []) & set(res["only"])]
         by_id = {c["id"]: c for c in cases}
+        if res.get("only"):  # cases outside the subset are neither unknown nor counted
+            items = [dict(i, tc=[t for t in i.get("tc") or [] if t in res["only"]]) for i in items]
         no_tc = [i for i in items if not i.get("tc")]
+        dangling = [i for i in items if i.get("tc") and any(t not in by_id for t in i["tc"])]
+        covered = [i for i in items if i.get("tc") and all(t in by_id for t in i["tc"])]
         all_nt = [i for i in items if i.get("tc") and all(by_id.get(t, {}).get("status", "Not test") == "Not test" for t in i["tc"])]
         assumed = [i for i in items if i.get("assumption_only") or (
             i.get("tc") and all(by_id.get(t, {}).get("assumption") for t in i["tc"]))]
         li = lambda xs: "".join(f"<li>{esc(i['id'])} {esc(i.get('title'))}</li>" for i in xs) or "<li>none</li>"
         scope = f" (subset run: {len(res['only'])} cases)" if res.get("only") else ""
-        cov = (f"<h2>Spec coverage{scope}</h2><p>{len(items) - len(no_tc)}/{len(items)} spec items have test cases.</p>"
+        cov = (f"<h2>Spec coverage{scope}</h2><p>{len(covered)}/{len(items)} spec items have valid test cases.</p>"
                f"<details><summary>No test case ({len(no_tc)})</summary><ul>{li(no_tc)}</ul></details>"
+               f"<details><summary>Unknown case references ({len(dangling)})</summary><ul>{li(dangling)}</ul></details>"
                f"<details><summary>Covered only by assumption-based cases ({len(assumed)})</summary><ul>{li(assumed)}</ul></details>"
                f"<details><summary>All cases Not test ({len(all_nt)})</summary><ul>{li(all_nt)}</ul></details>")
     fp = run / "fix-plan.md"
     plan = f"<h2>Fix plan</h2><pre>{esc(fp.read_text(encoding='utf-8'))}</pre>" if fp.exists() else ""
+    ver = res.get("verifier") if isinstance(res.get("verifier"), dict) else None  # what the verifier saw, or that it never ran
+    unverified = counts["OK"] + counts["Flaky"]
+    readiness = (f"<p>Verifier: {ver.get('checked', 0)} checked · {ver.get('pending', 0)} pending · {len(ver.get('files', []))} packet(s)</p>" if ver
+                 else f"<p class=NG>No verifier packet applied: {unverified} OK/Flaky result(s) are unverified</p>" if unverified else "")
     commits = ", ".join(f"{k} {v}" for k, v in (res.get("commits") or {}).items())
     meta = " · ".join(x for x in (f"Round {res['round']}" if res.get("round") else "", f"DB dump {res['dump_date']}" if res.get("dump_date") else "",
                                   commits, res.get("run", run.name)) if x)
     page = f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>{esc(res.get('feature', 'QA'))} report</title><style>{CSS}</style></head><body>
-<h1>{esc(res.get('feature', 'QA run'))}</h1><div class=meta>{esc(meta)}</div><div class=tiles>{tiles}</div>{cov}
+<h1>{esc(res.get('feature', 'QA run'))}</h1><div class=meta>{esc(meta)}</div>{readiness}<div class=tiles>{tiles}</div>{cov}
 <h2>Cases</h2><input id=q placeholder="Filter id / status / text"><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div>{plan}<h2>Details</h2>{''.join(details)}
 <script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows)r.hidden=!r.textContent.toLowerCase().includes(v)}}
