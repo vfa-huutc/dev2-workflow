@@ -1,5 +1,10 @@
 # dev2-workflow Plugin — Design
 
+> Historical pilot design, retained for rationale and legacy integration details. The current executable contract is
+> [local-workflow.md](local-workflow.md), with shared skill rules in [conventions.md](conventions.md). In particular,
+> the task engine is opt-in per project (`engine: true`): `task.json` then binds approvals to revisions, and local
+> completion is independent of publication. Later-phase ideas below are not proof of runtime support.
+
 Date: 2026-10-20 · Owner: HuuTC
 
 ## 1. Purpose (why)
@@ -90,8 +95,9 @@ and format, local test credentials, stubs for external calls, Cloudflare project
 `dev2-workflow.config.json`, `qa/profile.md` (auth, extra checkpoints, native bridge, error conventions, data),
 `<repo>/tests/e2e-playwright/` (committed, see docs/tests-in-repo.md) with `helpers/auth.ts` + `helpers/db.ts`, `qa/docker-compose.db.yml`, and `qa/common-cases.md`.
 Skills are generic and read `qa/profile.md` for project specifics. Known client patterns live in `profiles/<name>/`
-(first: `connect`); setup reuses a matching profile and can offer a new one back to the plugin repo. MSSQL is built in;
-other DB engines get a project-local helper + `qa/restore-db.sh` with the same contract, written by setup.
+(first: `connect`); setup reuses a matching profile and can offer a new one back to the plugin repo. MSSQL, MySQL and
+Postgres restores are built in (`scripts/restore_{mssql,mysql,postgres}.sh`); only engines without a built-in restore
+script get a project-local helper + `qa/restore-db.sh` with the same contract, written by setup.
 
 Each project has one config file (`dev2-workflow.config.json` in its workspace; keys listed in `skills/setup/SKILL.md`) holding project-specific parts; the plugin only reads this:
 - paths to related repos (FE, BE)

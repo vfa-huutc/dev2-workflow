@@ -9,18 +9,20 @@
 
 plan  counts the tests to write (no test yet), update (case text changed since cases.gen.ts was generated) and reuse,
       then estimates the three phases: writing tests (agent time), the Playwright pass, the expectation verifiers.
-      Rates come from earlier runs in <WS>/qa/*/run-*/ (the feature's own when it has enough): Playwright wall time per
+      Rates come from earlier runs in <WS>/qa/*/run-*/ and engine runs in <WS>/qa/*/runs/*/ (the feature's own when it
+      has enough): Playwright time per
       test from pw-report*.json, writing and verifying from timing.json; a phase with no history uses the pilot
       figure and says so. --workers only when qa/profile.md says the tests are isolated per worker.
       --save writes the estimate into <run_dir>/timing.json, so mark can compare and later plans learn from it.
 mark  stamps a phase start/end in <run_dir>/timing.json (agents = parallel authoring agents / verifier agents);
-      end prints the actual time next to the estimate.
+      end prints the actual time next to the estimate (run: also elapsed_seconds, for an engine run's meta.json).
 """
 import argparse, datetime, json, math, statistics, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cases_ts import lines  # noqa: E402
+from contracts import case_revision  # noqa: E402
 from run_results import tests  # noqa: E402
 
 # Pilot (RoboAdvisor contract-first-buy, 2026-10-22, 787 cases): 93 min of Playwright for 787 tests; each verifier
@@ -39,6 +41,10 @@ def now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def runs(feature):  # legacy qa/<feature>/run-* and engine TASK/runs/<run>
+    return [*feature.glob("run-*"), *feature.glob("runs/*")]
+
+
 def minutes(a, b):
     return (datetime.datetime.fromisoformat(b) - datetime.datetime.fromisoformat(a)).total_seconds() / 60
 
@@ -51,16 +57,20 @@ def classify(feature, only, gen_path):
         t = Path(gen_path).read_text(encoding="utf-8")
         gen = json.loads(t[t.index("= {") + 2: t.index("};\n") + 1])
     tested = set()  # a case some earlier run had a test for
-    for r in feature.glob("run-*/results.json"):
-        tested |= {c["id"] for c in json.loads(r.read_text())["cases"] if c.get("reason") != "no automated test"}
+    for r in (x / "results.json" for x in runs(feature)):
+        if r.is_file():
+            tested |= {c["id"] for c in json.loads(r.read_text())["cases"]
+                       if c.get("execution_reason", c.get("reason")) != "no automated test"}
     if not tested:
         tested = set(gen)
     out = {"write": [], "update": [], "reuse": []}
     for c in cases:
-        now_ = {"title": f'{c["id"]} {str(c.get("small", "")).strip()}', "expected": lines(c.get("expected"))}
+        g = gen.get(c["id"], {})
+        changed = (g.get("case_revision") != case_revision(c) if "case_revision" in g else  # older cases.gen.ts: compare the text
+                   g != {"title": f'{c["id"]} {str(c.get("small", "")).strip()}', "expected": lines(c.get("expected"))})
         if c["id"] not in tested:
             out["write"].append(c["id"])
-        elif gen and gen.get(c["id"]) != now_:
+        elif gen and changed:
             out["update"].append(c["id"])
         else:
             out["reuse"].append(c["id"])
@@ -69,8 +79,9 @@ def classify(feature, only, gen_path):
 
 def history(feature):
     qa = feature.parent
-    mine = list(feature.glob("run-*/pw-report*.json"))
-    reports = mine if sum(1 for f in mine for _ in tests(json.loads(f.read_text()))) >= 20 else list(qa.glob("*/run-*/pw-report*.json"))
+    mine = [f for r in runs(feature) for f in r.glob("pw-report*.json")]
+    reports = mine if sum(1 for f in mine for _ in tests(json.loads(f.read_text()))) >= 20 else [
+        f for x in qa.iterdir() if x.is_dir() for r in runs(x) for f in r.glob("pw-report*.json")]
     wall = n = total = retry = long_n = long_s = 0
     firsts = []
     for f in reports:
@@ -90,11 +101,15 @@ def history(feature):
          "long_share": long_n / n if n else 0, "long_s": long_s / long_n if long_n else 0,
          "median_s": statistics.median(firsts) if firsts else 0, "author": [], "verify": []}
     ok = seen = 0
-    for r in feature.glob("run-*/results.json"):
-        st = [c["status"] for c in json.loads(r.read_text())["cases"]]
-        ok += sum(s in ("OK", "Flaky", "Pending") for s in st); seen += len(st)  # Pending = an OK the verifier doubted
+    for r in (x / "results.json" for x in runs(feature)):
+        if not r.is_file():
+            continue
+        st = [c.get("execution_status", c["status"]) for c in json.loads(r.read_text())["cases"]]
+        ok += sum(s in ("OK", "Flaky", "Pending") for s in st); seen += len(st)  # legacy Pending = an OK the verifier doubted
     h["ok_share"] = ok / seen if seen else 0.8
-    for f in qa.glob("*/run-*/timing.json"):
+    for f in (r / "timing.json" for x in qa.iterdir() if x.is_dir() for r in runs(x)):
+        if not f.is_file():
+            continue
         t = json.loads(f.read_text())
         est = t.get("estimate", {}).get("tests", {})
         units = len(est.get("write", [])) + 0.5 * len(est.get("update", []))
@@ -172,7 +187,9 @@ def mark(run_dir, phase, edge, pairs=()):
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1))
     if edge == "end" and ph.get("start"):
         est = data.get("estimate", {}).get(phase, {}).get("min")
-        print(f"{phase}: {fmt(minutes(ph['start'], ph['end']))}" + (f" (estimated {fmt(est)})" if est is not None else ""))
+        took = minutes(ph["start"], ph["end"])
+        print(f"{phase}: {fmt(took)}" + (f" (estimated {fmt(est)})" if est is not None else "")
+              + (f" · elapsed_seconds={round(took * 60)}" if phase == "run" else ""))
     print(f"timing:   {p.resolve()}")
 
 

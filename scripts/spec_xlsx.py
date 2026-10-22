@@ -16,6 +16,7 @@ Cell and shape text keep strikethrough as ~~text~~ (struck = removed by the clie
 index.json: {"sheets": [{"no", "name", "state", "dims", "cells", "struck", "file",
              "visuals": [{"kind": "image|shape|chart|group|connector", "from": "B12", "to": "H30", "text": "...",
                           "file": "images/04_B12.png" (pictures only)}]}]}
+A chart sheet (a chart alone, no cells) is listed as {"name", "chartsheet": true, "file": null}: ask for a screenshot.
 """
 import argparse, json, posixpath, re, sys, zipfile
 from pathlib import Path
@@ -65,6 +66,7 @@ def visuals_by_sheet(path, images_dir=None):
         for no, s in enumerate(wb.find("m:sheets", NS), 1):
             part = wrels[s.get(f"{{{NS['r']}}}id")][1]
             found = []
+            picture_no = 0
             for kind, target in rels(z, part).values():
                 if kind != "drawing":
                     continue
@@ -88,8 +90,8 @@ def visuals_by_sheet(path, images_dir=None):
                         if not (images_dir and media in names):
                             continue
                         Path(images_dir).mkdir(parents=True, exist_ok=True)
-                        suffix = f"_{i + 1}" if len(pics) > 1 else ""
-                        f = Path(images_dir) / f"{no:02d}_{v['from'] or 'x'}{suffix}{Path(media).suffix.lower()}"
+                        picture_no += 1
+                        f = Path(images_dir) / f"{no:02d}_{v['from'] or 'x'}_{picture_no:03d}{Path(media).suffix.lower()}"
                         f.write_bytes(z.read(media))
                         target = v if k == "image" and len(pics) == 1 else {"kind": "image", "from": v["from"], "to": v["to"], "text": ""}
                         target["file"] = f"{Path(images_dir).name}/{f.name}"
@@ -110,7 +112,12 @@ def main(spec, out_dir):
     book = Book(spec)
     index = []
     row_of = lambda ref: int(re.sub(r"^[A-Z]+", "", ref)) if ref and re.match(r"^[A-Z]+\d+$", ref) else 0
-    for no, ws in enumerate(book.wb.worksheets, 1):
+    for no, name in enumerate(book.wb.sheetnames, 1):  # sheetnames, not worksheets: chart sheets keep their number
+        ws = book.wb[name]
+        if book.is_chart(name):
+            index.append({"no": no, "name": name, "chartsheet": True, "state": ws.sheet_state, "dims": None, "cells": 0,
+                          "struck": 0, "file": None, "visuals": vis.get(name, []), "uncalculated_formulas": []})
+            continue
         rows, shapes, _ = book.sheet(ws.title)
         entries = [(r.where, 0, f"row {r.where}: {row_summary(r)}") for r in rows if r.cells]
         entries += [(row_of(s.where), 1, f"  shape at {s.where}: {q(s.sig)}") for s in shapes]
@@ -126,15 +133,18 @@ def main(spec, out_dir):
         fname = f"sheets/{no:02d}_{re.sub(r'[^0-9A-Za-z._-]+', '_', ws.title)}.txt"
         (out / fname).write_text("\n".join(lines), encoding="utf-8")
         index.append({"no": no, "name": ws.title, "state": ws.sheet_state, "dims": ws.dimensions,
-                      "cells": cells, "struck": struck, "file": fname, "visuals": vis.get(ws.title, [])})
-    (out / "index.json").write_text(json.dumps({"spec": str(spec), "sheets": index}, ensure_ascii=False, indent=1), encoding="utf-8")
+                      "cells": cells, "struck": struck, "file": fname, "visuals": vis.get(ws.title, []),
+                      "uncalculated_formulas": [f for f in book.formula_gaps if f["sheet"] == ws.title]})
+    (out / "index.json").write_text(json.dumps({"spec": str(spec), "sheets": index,
+        "requires_formula_review": bool(book.formula_gaps)}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"dump: {(out / 'index.json').resolve()}  (sheets: {(out / 'sheets').resolve()}/)")
     if any(v.get("file") for s in index for v in s["visuals"]):
         print(f"images: {(out / 'images').resolve()}/  (embedded pictures, readable directly)")
     for s in index:
         v = len([x for x in s["visuals"] if x["kind"] != "legacy-vml"])
         pics = len([x for x in s["visuals"] if x.get("file")])
-        print(f"{s['no']:>3} {s['state']:<7} cells={s['cells']:<5} struck={s['struck']:<3} visuals={v:<3} (pictures extracted {pics}) {s['name']}")
+        note = " (chart sheet — needs screenshot)" if s.get("chartsheet") else ""
+        print(f"{s['no']:>3} {s['state']:<7} cells={s['cells']:<5} struck={s['struck']:<3} visuals={v:<3} (pictures extracted {pics}) {s['name']}{note}")
 
 
 if __name__ == "__main__":

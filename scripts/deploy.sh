@@ -46,7 +46,8 @@ fi
 
 # 2. Create the Pages project on first use, then (re)set the Basic Auth secrets for production and preview.
 #    Pages binds secrets at deploy time, so setting them before every deploy also applies a rotated password.
-if ! "${WRANGLER[@]}" pages project list 2>/dev/null | grep -qw "$PROJECT"; then
+#    The list is a │-table: split cells into lines and match the exact name, so "qa" is not satisfied by "qa-report-x".
+if ! "${WRANGLER[@]}" pages project list 2>/dev/null | tr -s '│ ' '\n' | grep -qxF "$PROJECT"; then
   # from $PAGES: its functions/ keeps wrangler on classic Pages (no Pages→Workers delegation)
   (cd "$PAGES" && "${WRANGLER[@]}" pages project create "$PROJECT" --production-branch main)
 fi

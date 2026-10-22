@@ -51,10 +51,17 @@ def main():
     est, _ = quiet(estimate.plan, f, only=["TC-buy-0005"])
     assert est["cases"] == 1 and est["tests"]["write"] == ["TC-buy-0005"]
 
+    # engine runs (TASK/runs/<run>) count too; schema v2 keeps "no automated test" in execution_reason
+    (f / "runs/r1").mkdir(parents=True)
+    (f / "runs/r1/results.json").write_text(json.dumps({"cases": [
+        {"id": "TC-buy-0005", "status": "Pending", "execution_status": "OK", "reason": "verifier: not checked", "execution_reason": ""},
+        {"id": "TC-buy-0004", "status": "Not test", "execution_status": "Not test", "reason": "no automated test", "execution_reason": "no automated test"}]}))
+    est, _ = quiet(estimate.plan, f, gen=gen)
+    assert est["tests"]["write"] == ["TC-buy-0004"] and est["tests"]["update"] == ["TC-buy-0002", "TC-buy-0005"], est["tests"]
     # mark stamps the phase and prints actual vs estimate
     _, out = quiet(estimate.main, ["mark", str(f / "run-2"), "run", "start"])
     _, out = quiet(estimate.main, ["mark", str(f / "run-2"), "run", "end"])
-    assert out.startswith("run: <1 min (estimated 1 min)"), out
+    assert out.startswith("run: <1 min (estimated 1 min) · elapsed_seconds="), out
     print("ok")
 
 

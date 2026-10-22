@@ -1,6 +1,65 @@
 # dev2-workflow conventions (read by every skill)
 
 `PLUGIN` = the plugin root (two directories above any skill's base directory).
+Read `PLUGIN/docs/local-workflow.md` for the current CLI and payload contracts. Skills orchestrate work; the core enforces
+state and artifact gates. Merely reading or invoking a skill is not permission to install, log in, start a service, use
+another repo, or run a real application. Honor the user's scope and secret-file policy.
+
+## Current task contract
+
+- The task engine is **opt-in** per project (`engine: true` in the config, `setup --engine`); without it a feature runs
+  on `status.json` alone. With it, `init --goal <analyze|cases|verify|change>` defaults to mode `managed-local` (the
+  runtime setup prepared); `--mode documents-only` is the no-app option. A missing runtime capability blocks that action
+  only, not analysis/case generation. Do not auto-install missing packages; report the requirement.
+- `TASK` is an **explicit absolute task workspace** (normally `WS/qa/<feature>`). Every engine command uses
+  `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`. No implicit cwd/global project selection.
+- `init <feature> --goal <goal> --mode <mode>` creates a task; `resume` returns `next_action`, baseline revision,
+  outputs, unresolved questions and case/context revisions. Show this compact decision summary at each stop.
+- `task.json`, content-addressed `snapshots/` and finalized `artifacts/<baseline_revision>/` are authoritative.
+  Legacy `status.json` may be a display/export only: never use it to authorize a run or carry approval forward.
+- Ingest new spec, late/partial answers and edited cases **at any state**, before routing. Partial answers stay unresolved;
+  a task that has never had questions can proceed without that checkpoint. Retain every existing question ID; use
+  `retire-question` with an exact baseline, actor and reason to withdraw/supersede, and `reinstate-question` to reopen.
+  A recorded run directory that was lost or cannot be repaired is withdrawn with `retire-run` (actor, reason): its
+  cases wait for a new selection and never count as OK again. Assumption flags still need approval.
+  Ingest changes invalidates readiness; use `resume` afterwards. Each new input revision requires current case edits or
+  a new keep decision, even when an intermediate spec was never finalized.
+- After **every** cases mutation, including audit fixes and assumption changes: ingest cases and questions as needed,
+  ingest coverage as `{"text":"…n/a reasons…"}`, then `finalize`. It validates IDs/links/coverage and regenerates trace
+  and Excel in a revision-specific artifact folder. Do not hand-edit that output or update only Excel.
+- Spec input identifies the selected version and lists copied source/dump/image files in `sources` as TASK-relative
+  paths. Ingest pins each file's content hash; those files must be inside TASK. Audit resolves the current `inputs.spec`
+  snapshot, never a hardcoded dump or whichever filename sorts last. Source drift requires re-ingestion before approval,
+  finalize, run acceptance or closure. Normalized items remain hashed even if `sources` is omitted; do not describe that
+  weaker input as byte-verified against an original file. Unresolved formulas/missing visuals remain explicit limitations.
+- Approval: `approve <analysis|audit|assumptions> --actor <human> --revision <baseline_revision>`; audit additionally
+  requires `--evidence <audit.json>`. Approval is for the displayed revision only. A changed baseline needs a new decision.
+  Audit JSON has `schema_version:1`, `baseline_revision`, `source_spec_revision`, an independent `author`, and
+  `findings:[{"disposition":"resolved|accepted","reason":"…"}]`. Keep detailed Markdown alongside it if useful.
+- Before any authorized runner: `plan --scope <affected|changed|full> [--budget-seconds N]`; use its selected IDs and
+  `selection_id`, `baseline_revision`, case revisions exactly. Unknown impact expands regression; no silent omissions.
+- After collection and independent v2 verdicts, `record-run <run_dir>` validates provenance/evidence. Budget exhaustion
+  is incomplete. `close --actor <human>` is a **local** gate; exports/results do not depend on publication. See
+  `local-workflow.md` for impact, triage, proposal/review, retest and manual evidence intake.
+  Verdict/metadata-only updates preserve execution order. Changed local execution/evidence yields `reconcile_run`;
+  inspect/repair and record again before proceeding. Never use manual OK to conceal an unreconciled run.
+- Impact uses an explicitly supplied module/dependency map with local evidence; it is not an automatic scan of source
+  repositories. Unknown mappings remain visible and expand the selection rather than implying complete impact coverage.
+  Patch review binds a retest of primary, downstream and smoke cases; old downstream OK cannot close an issue.
+  A changed baseline needs new proposal/patch reviews and retest. Removed primary cases use explicit `retire-issue`;
+  obsolete smoke selection uses `configure-selection`. Both record actor/reason/revision; neither silently drops work.
+  With every case obsolete, `review_retired_scope` requires `approve no-cases` and exact-baseline scope evidence before
+  closure. Delivery explicitly states no applicable cases and no test execution claim; it is not a successful test run.
+- Workbook revision/history metadata lives in a sidecar `<workbook>.dev2-meta.json` next to the workbook in WS, never
+  inside a file a client receives (a workbook from an earlier build that carries a hidden `_dev2_meta` sheet is read
+  once and the sheet dropped on the next save). Stale results retain human cells and
+  comments; raw workbook COUNTIF totals are not proof of current passes. Changed Q&A content keeps answers visible as
+  `Needs reconfirmation`; `reconfirmed_revision` must match before an old answer can close the new question.
+  Q&A hashes use canonical multilingual fields, not Excel display text. Preserve non-column fields (`items`,
+  `resolution`, `retirement`) by merging reader output into the original JSON by ID.
+
+## Legacy project integration paths
+
 Project-specific knowledge lives in the project (`qa/profile.md`, helpers), never in the plugin's skills.
 Reusable client patterns live in `$PLUGIN/profiles/<name>/`.
 `WS` = the project's **workspace**, a folder **outside every git repo** that holds dev2-workflow files for one project
@@ -9,9 +68,11 @@ Playwright test package `<config.tests.repo>/<config.tests.dir>/` (default `test
 see `docs/tests-in-repo.md` — except `/dev2-workflow:spec-to-code` (also run as qa-flow's code stage, `--code`), which
 changes application code on the dev's branch.
 Resolve WS: look up the current repo's absolute path in `~/.dev2-workflow/projects.json` (`{"<repo path>": "<WS path>"}`);
-no entry → run `/dev2-workflow:setup`. Default WS for a new project: `<parent of the repo>/dev2-workspace/<repo-name>/`
+no entry → run `/dev2-workflow:setup`. Confirm the task workspace rather than scanning other projects. Default WS for a new project: `<parent of the repo>/dev2-workspace/<repo-name>/`
 (must not be inside a git work tree — check with `git -C <dir> rev-parse` — else ask the dev for a location).
-Run Python scripts with `uv run $PLUGIN/scripts/<name>.py …` (uv installs openpyxl on the fly).
+Use `uv run PLUGIN/scripts/<name>.py …`: every entry script declares its dependencies inline (`# /// script`), so uv
+resolves them from its cache. That syntax is packaging, not authorization for downloads: if uv would need to fetch a
+package or interpreter and the dev has not allowed that for this action, stop and explain it.
 
 ## Folder layout in WS
 
@@ -20,14 +81,18 @@ dev2-workflow.config.json          # per-project config — written by /dev2-wor
 qa/profile.md                    # project specifics: auth, extra checkpoints, native bridge, errors, data
 qa/common-cases.md               # project common-case checklist
 qa/docker-compose.db.yml         # local DB for the project's engine
-qa/restore-db.sh                 # only for non-MSSQL DBs: <container> <dump> <db_name> -> fresh restore, prints BACKUP_FINISH_DATE=
+qa/restore-db.sh                 # only for engines without a built-in restore script: <container> <dump> <db_name> -> fresh restore, prints BACKUP_FINISH_DATE=
 qa/e2e.env                       # env for the repo's tests/e2e-playwright/ tests (found via ~/.dev2-workflow/projects.json)
 qa/last-dump.json                # test-run: {"path", "backup_date"} of the last restored dump, offered for reuse
 
 # in the project repo (committed): <tests.repo>/<tests.dir>/ = tests/e2e-playwright/
 #   package.json · playwright.config.ts · e2e.config.json (browser) · helpers/ · specs/<feature>/*.pw.ts
 qa/<feature>/
-  status.json                    # flow state — written only by status.py (see "Flow state" below)
+  status.json                    # flow state — written only by status.py (see "Flow state" below); with the engine on it mirrors the pointer, never an approval source
+  task.json                      # engine state (opt-in); explicit TASK root
+  *.xlsx.dev2-meta.json          # revision/history sidecar of a workbook (never shipped with it)
+  snapshots/                     # versioned canonical input snapshots
+  artifacts/                     # finalized per-baseline cases, trace, Excel, Q&A and TS titles
   spec/                          # input spec copy; spec/images/ = screenshots from the dev
   spec/dump/                     # spec_xlsx.py output: index.json, sheets/*.txt (row lines + shapes/pictures), images/
   analysis.md
@@ -79,13 +144,20 @@ qa/_golden-<case>/               # golden-check scratch feature, recreated every
   step / waiting_on pair the flow does not have (the list is `STATES` in the script). Never write the file by hand.
 - Review and deploy belong to a **run**, not the feature: `status.py run <run> reviewed | deployed <url>` records them
   in `<run>/state.json`, bound to that run's `results.json` content — a re-run pass needs a new review and deploy.
-- `status.py next qa/<feature>` is what qa-flow routes by: it reads the status and the files (answers not processed,
-  diffs / answers not applied, cases changed since the audit, the newest full run's state and fix plan).
+  `deployed` is refused while OK/Flaky results have no applied verdicts, and on an engine task until `resume` says
+  `close_local`/`done_local`. The feature of a run is the nearest ancestor holding `status.json` or `task.json`, so
+  engine runs under `TASK/runs/` update the task's `status.json` too.
+- `status.py next qa/<feature>` is the **one router** qa-flow follows: it reads the status and the files (answers not
+  processed, diffs / answers not applied, cases changed since the audit, the newest full run's state and fix plan) and,
+  on a feature with `task.json`, the engine's `resume` — `next` is the engine's action in the flow's vocabulary
+  (`facts.engine` has the raw action, baseline, unresolved questions and changes). Its open-question count follows the
+  engine's rule (`Withdrawn`/`Superseded` are resolved).
 - **Round** = a result block of the test case Excel (1ST TEST, 2ND TEST …, `meta.json` `round`); a new round is a new
   full run after the devs fixed the app. **Pass** = one Playwright pass inside a run (`PW_PASS=-pass<n>`, test-run
   "Re-run pass") that re-runs some cases after test-script fixes; the run's report merges its passes. **Chunk** = one
-  Playwright command of pass 1 when the dev chose to overlap writing and running (`PW_PASS=-c<n>`, test-run step 5):
-  each case runs in exactly one chunk.
+  Playwright command of pass 1 when the dev chose to overlap writing and running (test-run step 5): it writes
+  `chunks/pw-report-c<n>.json`, each case runs in exactly one chunk, and `run_results.py chunks` merges them into
+  `pw-report.json` before collect.
 - `<run>/timing.json` (`estimate.py`): the step 0 estimate and the phase stamps (`author` / `run` / `verify`), which
   later estimates learn from.
 
@@ -126,9 +198,13 @@ work (that session's context is heavy and biased toward what it just wrote):
 - spec conformance of a code change → `code-spec-reviewer` agent (`/dev2-workflow:spec-to-code` step 3);
 - golden set matching → `golden-matcher` agent (`/dev2-workflow:golden-check`).
 Rules: dispatch with **file paths only** (spec dumps, cases, evidence folders) — no summaries, opinions or expected
-answers from the main session; save the agent's output to a file (`audit.md`, `<run>/verdicts.json`); apply it with a
+answers from the main session; provide source paths and exact machine identifiers, not proposed verdicts. Save the agent's
+output to a file (`audit.json` plus optional `audit.md`, `<run>/verdicts.json`); apply it with a
 script (`run_results.py verdicts`) or as listed fixes the dev approves — never re-judge or hand-edit the verdicts.
 If the agent cannot be dispatched (no agent tool / it fails), stop and tell the dev; do not review inline instead.
+Do not claim dispatch compatibility or independence was tested merely because the host loaded the skill. Runtime
+verdicts must use schema v2 with matching run, case and result revisions; see `agents/expectation-verifier.md`.
+
 One exception to "never re-judge": `code-spec-reviewer` findings are suggestions about code. spec-to-code checks each
 against the spec line and the code and classifies it FIX / SKIP / ASK, leaving the report file as written.
 
@@ -177,8 +253,9 @@ The scripts already print absolute paths — copy them from their output, never 
 - Never write into a project repo except `tests.dir` (`tests/e2e-playwright/`) — and application code in
   `/dev2-workflow:spec-to-code`, left uncommitted for the dev. Files the app regenerates at runtime (e.g. Nest `graphql.schema.ts`) are restored by the
   workspace start script; `git status` of every repo in `config.repos` must be identical before and after a run.
-- Local env must define **every** key of the project's real `.env*` files (unknown ones neutralised), disable notification
-  channels, and route any internet HTTP to a dead proxy (`HTTP(S)_PROXY=http://127.0.0.1:9`, `NO_PROXY` = local hosts).
+- Never inspect secret files or dump environment values. For an authorized legacy runtime, obtain required variable names
+  from approved example/schema files or redacted user input; local credentials and stubs remain user-controlled.
+  Proxy variables alone do not establish isolation; unsupported external calls block the runner.
 
 - Never invent behaviour not in the spec: if unsure, write a question and mark dependent cases `assumption: true`.
 - Never mark OK without an asserted expectation and evidence.

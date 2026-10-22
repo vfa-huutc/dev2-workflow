@@ -1,5 +1,5 @@
 """Run: uv run --with openpyxl python tests/test_spec_diff.py"""
-import contextlib, io, json, sys, tempfile
+import contextlib, io, json, re, sys, tempfile, zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -23,7 +23,8 @@ def main():
     new["B6"].font = Font(strike=True)                       # backup step struck = removed by the client
     new["B5"].comment = Comment("confirm with WB4", "client")  # comment added
     wb.save(d / "spec.xlsx")
-    (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-1", "ref": "A1–H2"}, {"id": "S-2", "ref": "B3–B6"}]}))
+    (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-1", "sheet": "Batch_v1.4", "ref": "A1–H2"},
+        {"id": "S-2", "sheet": "Batch_v1.4", "ref": "B3–B6"}]}))
 
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -97,6 +98,131 @@ def main():
         assert "total: 5 items" in out.getvalue(), out.getvalue()
     finally:
         spec_diff.set_hints(None)
+
+    # formulas: a changed rule behind an unchanged cached value diffs, and the dump shows the rule. The cache is
+    # injected into the sheet XML the way Excel writes it (openpyxl itself leaves <v></v>, the UNCALCULATED case).
+    def cached(src, dst, values):
+        with zipfile.ZipFile(src) as z:
+            parts = {n: z.read(n) for n in z.namelist()}
+        xml = parts["xl/worksheets/sheet1.xml"].decode()
+        for ref, (t, v) in values.items():
+            xml = re.sub(rf'<c r="{ref}"([^>]*)>(<f[^>]*>[^<]*</f>)<v></v></c>',
+                         lambda m: f'<c r="{ref}"{m[1]}{f" t={json.dumps(t)}" if t else ""}>{m[2]}<v>{v}</v></c>', xml)
+        parts["xl/worksheets/sheet1.xml"] = xml.encode()
+        with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, b in parts.items():
+                z.writestr(n, b)
+    for i, f in enumerate(["=A1*2", "=A1*3"], 1):
+        wb4 = openpyxl.Workbook(); ws = wb4.active; ws.title = "S"; ws["A1"] = 5; ws["B1"] = f; ws["C1"] = '=IF(A1>1,"big","small")'
+        wb4.save(d / f"f{i}-raw.xlsx"); cached(d / f"f{i}-raw.xlsx", d / f"f{i}.xlsx", {"B1": (None, "10"), "C1": ("str", "big")})
+    read = lambda p, s="S": {r.where: r.cells for r in spec_diff.sheet_rows(spec_diff.Book(p).wb[s])}
+    assert read(d / "f1.xlsx")[1] == {1: "5", 2: "10 [formula: =A1*2]", 3: 'big [formula: =IF(A1>1,"big","small")]'}, read(d / "f1.xlsx")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        spec_diff.diff_workbooks(d / "f1.xlsx", d / "f2.xlsx")
+    assert '  B1: "10 [formula: =A1*2]" -> "10 [formula: =A1*3]"' in out.getvalue() and "total: 1 changed" in out.getvalue(), out.getvalue()
+
+    # strikethrough direction: taken off = reinstated, another part struck = moved; only more struck text = deleted
+    tag = spec_diff.change_tag
+    assert tag("~~a~~ b", "a b") == "  [strikethrough removed]" and tag("~~a~~ b", "a ~~b~~") == "  [strikethrough moved]"
+    assert tag("a b", "~~a~~ b") == "  [strikethrough only]" and tag("~~a~~ b", "~~a b~~") == "  [strikethrough only]"
+    assert tag("~~a~~ b c", "~~a~~ b <white>c</white>") == "  [white text only]" and tag("x", "x") == ""
+    wb5 = openpyxl.Workbook(); o = wb5.active; o.title = "Old"; n = wb5.create_sheet("New")
+    o["A1"] = "rule"; o["A1"].font = Font(strike=True); n["A1"] = "rule"
+    wb5.save(d / "back.xlsx")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        spec_diff.main_args(["--sheets", "Old", "New", str(d / "back.xlsx")])
+    assert '  A1: "~~rule~~" -> "rule"  [strikethrough removed]' in out.getvalue(), out.getvalue()
+
+    # alignment: 60 edited rows + one inserted row stay content-aligned; a unique first cell (No.) pairs rows before
+    # the fuzzy pass; the position fallback (block beyond PAIR_LIMIT) says so in the output
+    wb6 = openpyxl.Workbook(); o = wb6.active; o.title = "Old"; n = wb6.create_sheet("New"); on = wb6.create_sheet("OldNo"); nn = wb6.create_sheet("NewNo")
+    for r in range(1, 61):
+        o[f"A{r}"] = f"rule {r} text v1"; on[f"A{r}"] = r; on[f"B{r}"] = f"rule {r} text v1"
+    for r in range(1, 62):
+        src = r if r < 31 else r - 1
+        n[f"A{r}"] = "inserted rule" if r == 31 else f"rule {src} text v2"
+        nn[f"A{r}"] = "new" if r == 31 else src; nn[f"B{r}"] = n[f"A{r}"].value
+    wb6.save(d / "big.xlsx")
+    def diff_big(sheets):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            spec_diff.main_args(["--sheets", *sheets, str(d / "big.xlsx")])
+        return out.getvalue()
+    text = diff_big(["Old", "New"])
+    assert "total: 61 changed lines" in text and "+ row 31 added" in text and "paired by position" not in text, text
+    spec_diff.PAIR_LIMIT = 4
+    try:
+        text = diff_big(["Old", "New"])
+        assert "  ! 60 old x 61 new items paired by position" in text and "total: 62 changed lines" in text, text
+        assert '  A58: "rule 58 text v1" -> "rule 57 text v2"' in text, text  # the shift the warning is about
+        text = diff_big(["OldNo", "NewNo"])  # the No. column pairs rows without any fuzzy comparison
+        assert "total: 61 changed lines" in text and "+ row 31 added" in text and "paired by position" not in text, text
+    finally:
+        spec_diff.PAIR_LIMIT = 250_000
+
+    # number formats, dropdown lists and hyperlinks are part of the cell text, so they show in dumps and diff
+    from openpyxl.worksheet.datavalidation import DataValidation
+    wb7 = openpyxl.Workbook(); o = wb7.active; o.title = "Old"; n = wb7.create_sheet("New")
+    for ws, choices, fmt in ((o, '"Yes,No"', "000"), (n, '"Yes,No,Maybe"', "0000")):
+        dv = DataValidation(type="list", formula1=choices); ws.add_data_validation(dv); dv.add("A1:A2"); ws["A1"] = "Yes"
+        ws["B1"] = 7; ws["B1"].number_format = fmt
+    o["C1"] = "site"; o["C1"].hyperlink = "https://example.com/v1"; n["C1"] = "site"; n["C1"].hyperlink = "https://example.com/v2"
+    dv = DataValidation(type="list", formula1="$Z$1:$Z$2"); o.add_data_validation(dv); dv.add("D1"); o["D1"] = "p"; o["Z1"] = "p"; o["Z2"] = "q"
+    o["E1"] = 0.1; o["E1"].number_format = "0%"; o["F1"] = 1234; o["F1"].number_format = '#,##0"円"'; o["G1"] = 1234.5; o["G1"].number_format = "[$¥-411]#,##0"
+    o["H1"] = "secret"; o["H1"].number_format = ";;;"; o["I1"] = 1.5; o["I1"].number_format = "General"; o["J1"] = 1e20
+    o["A4"] = "title"; o.merge_cells("A4:C4")
+    wb7.save(d / "fmt.xlsx")
+    got = read(d / "fmt.xlsx", "Old")
+    assert got[1] == {1: "Yes [list: Yes,No]", 2: "007", 3: "site [link: https://example.com/v1]", 4: "p [list: p,q]", 5: "10%",
+                      6: "1,234円", 7: "¥1,235", 8: "secret [hidden format]", 9: "1.5", 10: "1e+20", 26: "p"}, got
+    assert got[4] == {1: "title (merged A4:C4)"}, got  # a horizontal merge is part of the signature too
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        spec_diff.main_args(["--sheets", "Old", "New", str(d / "fmt.xlsx")])
+    text = out.getvalue()
+    for line in ('  A1: "Yes [list: Yes,No]" -> "Yes [list: Yes,No,Maybe]"', '  B1: "007" -> "0007"',
+                 '  C1: "site [link: https://example.com/v1]" -> "site [link: https://example.com/v2]"'):
+        assert line in text, text
+    fn = spec_diff.fmt_number
+    assert (fn(1.5, "0.##"), fn(2.5, "0"), fn(-1234, "#,##0_);[Red](#,##0)"), fn(3, "yyyy/mm/dd"), fn(3, "0.00E+00")) == ("1.5", "3", "-1,234", None, None)
+
+    # chart sheets never crash a listing, diff or dump: they are reported as needing a screenshot; a sheet whose
+    # visibility changed is a sheet-level line; indexed red counts as red; grey-fill hint: pattern fills yes, F2F2F2 no
+    from openpyxl.chart import BarChart, Reference
+    for i, state in enumerate(("hidden", "visible"), 1):
+        wb8 = openpyxl.Workbook(); ws = wb8.active; ws.title = "S"; ws.sheet_state = state; ws["A1"] = 1; ws["A2"] = 2
+        ws["B1"] = "idx red"; ws["B1"].font = Font(color=Color(indexed=10))
+        ws["B2"] = "zebra"; ws["B2"].fill = PatternFill("solid", fgColor="FFF2F2F2"); ws["B3"] = "pattern"; ws["B3"].fill = PatternFill("lightGray")
+        cs = wb8.create_chartsheet("Chart1"); chart = BarChart(); chart.add_data(Reference(ws, min_col=1, min_row=1, max_row=2)); cs.add_chart(chart)
+        wb8.save(d / f"chart{i}.xlsx")
+    chart_note = "sheet Chart1: chart sheet — needs screenshot"
+    for argv in (["--dump", str(d / "chart1.xlsx")], [str(d / "chart1.xlsx")], [str(d / "chart1.xlsx"), "--tag", "v1"],
+                 [str(d / "chart1.xlsx"), "--sheets", "S", "Chart1"]):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            spec_diff.main_args(argv)
+        assert chart_note in out.getvalue(), (argv, out.getvalue())
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        spec_diff.main_args([str(d / "chart1.xlsx"), str(d / "chart2.xlsx"), "--json", str(d / "chart.json")])
+    assert "sheet S: hidden -> visible\n" in out.getvalue() and chart_note in out.getvalue() and "total: 2 changed lines" in out.getvalue(), out.getvalue()
+    assert [r["kind"] for r in json.loads((d / "chart.json").read_text())] == ["sheet visibility", "chart sheet"]
+    assert read(d / "chart1.xlsx")[1][2] == "idx red [red]" and read(d / "chart1.xlsx")[2][2] == "zebra"
+    spec_diff.set_hints("grey-fill")
+    try:
+        got = read(d / "chart1.xlsx")
+        assert got[2][2] == "zebra" and got[3][2] == "pattern [fill grey lightGray]", got
+    finally:
+        spec_diff.set_hints(None)
+    assert spec_diff.base_name("【旧】Batch_v1.4") == "Batch" and spec_diff.base_name("Batch_v2") == "Batch"
+    (d / "ole.xlsx").write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(600))  # an OLE (encrypted / .xls) container
+    try:
+        spec_diff.Book(d / "ole.xlsx")
+        raise AssertionError("OLE file accepted")
+    except SystemExit as e:
+        assert "not a readable .xlsx package" in str(e), e
     print("ok")
 
 

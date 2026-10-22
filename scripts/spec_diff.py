@@ -11,7 +11,10 @@ Usage:
   uv run spec_diff.py OLD.xlsx NEW.xlsx --sheets "<old sheet>" "<new sheet>"                  # one sheet pair across books
   uv run spec_diff.py NEW.xlsx          # no old version: list struck (removed) text only
   uv run spec_diff.py NEW.xlsx --tag v1.5 [--sheet NAME]  # rows the client tagged [v1.5] / 【v1.5】 (no old file needed)
-Cells also carry change markers: " [red]" (red text), " [fill RRGGBB]" (yellow highlight), " (merged A1:A9)" (multi-row label).
+Cells also carry change markers: " [red]" (red text), " [fill RRGGBB]" (yellow highlight), " (merged A1:A9)" (merged range),
+" [formula: =…]" (calc rule behind a cached value), " [list: A,B,C]" (dropdown choices), " [link: target]" (hyperlink),
+" [hidden format]" (number format ;;; hides the value in Excel). Numbers render as their number_format shows them
+(000 → 007, 0% → 10%, #,##0"円" → 1,234円). A chart sheet has no cells: it is listed as "needs screenshot".
 --hints grey-fill,white-text (opt-in, from config.spec_hints) adds the markers some clients use for removed / not-required items:
   " [fill grey RRGGBB]" (neutral grey cell fill, theme/indexed colors resolved) and <white>…</white> (white text in
   cells, and explicit white/bg1 runs in shapes). They are hints: the project's qa/profile.md "Spec reading" says what they mean.
@@ -43,16 +46,22 @@ import tempfile
 import warnings
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
+from decimal import Decimal, ROUND_HALF_UP
 
 import openpyxl
 
 # openpyxl warns that it drops shapes; this script reads shapes from the XML itself
 warnings.filterwarnings("ignore", message="DrawingML support is incomplete", category=UserWarning)
 from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.chartsheet import Chartsheet
 from openpyxl.styles.colors import COLOR_INDEX
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import get_column_letter, column_index_from_string
+from openpyxl.utils.exceptions import InvalidFileException
+from openpyxl.worksheet.cell_range import CellRange
 
-PAIR_LIMIT = 2500  # beyond this many comparisons in one block, pair items by position
+PAIR_LIMIT = 250_000  # beyond this many fuzzy comparisons in one block, pair items by position (and say so in the output)
+GREY_PATTERNS = {"gray125", "gray0625", "lightGray", "mediumGray", "darkGray"}  # pattern fills that read as grey
 RENAME_SIMILARITY = 0.5  # share of distinct cell text two sheets need in common to count as a rename
 VIEWABLE = {"png", "jpeg", "jpg", "gif", "webp"}  # formats the Read tool can show as images
 KNOWN_HINTS = {"grey-fill", "white-text"}
@@ -66,6 +75,11 @@ NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
 }
+
+
+# Keep the original prefixes when drawing XML is serialized again (stdlib ElementTree would emit ns0/ns1).
+for _prefix in ("xdr", "a"):
+    ET.register_namespace(_prefix, NS[_prefix])
 
 
 def tag(prefix, name):
@@ -100,11 +114,22 @@ def render(segs):
     return "".join(out)
 
 
+def struck_runs(text):
+    return re.findall(r"~~(.*?)~~", text.replace("<white>", "").replace("</white>", ""), re.S)
+
+
 def change_tag(a, b):
+    if a == b:
+        return ""
     if strip_marks(a) == strip_marks(b):
-        if a.count("<white>") != b.count("<white>") and a.count("~~") == b.count("~~"):
+        sa, sb = struck_runs(a), struck_runs(b)
+        if sa == sb:
             return "  [white text only]"
-        return "  [strikethrough only]"
+        if all(s in "".join(sb) for s in sa):
+            return "  [strikethrough only]"  # more text struck than before: the client deleted it
+        if all(s in "".join(sa) for s in sb):
+            return "  [strikethrough removed]"  # strike taken off: the requirement is back
+        return "  [strikethrough moved]"  # same text, another part struck now
     if b.count("~~") > a.count("~~"):
         return "  [new strikethrough]"
     return ""
@@ -112,14 +137,44 @@ def change_tag(a, b):
 
 # ---------- cells ----------
 
-def fmt_value(v):
+LITERAL = r"(?:\"[^\"]*\"|\\.|[-+/():!^&'~{}<>= $¥€£])"  # number-format text that prints as is
+
+
+def fmt_number(v, fmt):
+    """Render a number the way its number_format shows it, for the formats specs use: leading zeros (000), percent
+    (0.0%), thousands separators and literal unit text (#,##0"円", [$¥-411]). None for anything else (General, dates…)."""
+    section = re.sub(r"\[\$([^-\]]*)(?:-[^\]]*)?\]", r'"\1"', fmt.split(";")[0])  # [$¥-411] -> "¥"
+    section = re.sub(r"\[[^\]]*\]|_.|\*.", "", section)  # colours, conditions, padding, fill
+    m = re.fullmatch(rf"({LITERAL}*)([#0?]+(?:,[#0?]+)*|)(?:\.([0#?]+))?(%?)({LITERAL}*)", section)
+    if not m or not (m[2] or m[3]):
+        return None
+    ipart, dpart = m[2], m[3] or ""
+    x = Decimal(repr(v) if isinstance(v, float) else v) * (100 if m[4] else 1)
+    x = abs(x).quantize(Decimal(1).scaleb(-len(dpart)), ROUND_HALF_UP)
+    whole, _, dec = f"{x:,f}".partition(".") if "," in ipart else f"{x:f}".partition(".")
+    dec = dec[:dpart.count("0")] + dec[dpart.count("0"):].rstrip("0")  # # and ? decimals are optional
+    if "," not in ipart:
+        whole = whole.zfill(ipart.count("0"))
+    unq = lambda s: re.sub(r'"([^"]*)"|\\(.)', lambda k: k[2] if k[1] is None else k[1], s)
+    return ("-" if v < 0 else "") + unq(m[1]) + whole + (f".{dec}" if dec else "") + m[4] + unq(m[5])
+
+
+def fmt_value(v, number_format=None):
     if isinstance(v, datetime.datetime):
         return v.isoformat(sep=" ").removesuffix(" 00:00:00")
     if isinstance(v, (datetime.date, datetime.time)):
         return v.isoformat()
-    if isinstance(v, float) and v.is_integer():
-        return str(int(v))  # Excel shows 1.0 as 1
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        shown = fmt_number(v, number_format) if number_format else None
+        if shown is not None:
+            return shown
+        if isinstance(v, float) and v.is_integer() and abs(v) <= 2 ** 53:
+            return str(int(v))  # Excel shows 1.0 as 1; beyond 2**53 int() invents digits, so keep 1e+20
     return str(v)
+
+
+def formula_text(v):
+    return getattr(v, "text", None) or str(v)  # ArrayFormula / DataTableFormula carry their text
 
 
 def _rgb(color):
@@ -128,8 +183,8 @@ def _rgb(color):
     return rgb[-6:].upper() if isinstance(rgb, str) and len(rgb) >= 6 else None
 
 
-def _reddish(color):
-    rgb = _rgb(color)
+def _reddish(color, wb=None):
+    rgb = _resolved(color, wb)
     if not rgb:
         return False
     r, g, b = (int(rgb[i:i + 2], 16) for i in (0, 2, 4))
@@ -175,8 +230,9 @@ def _resolved(color, wb):
 
 
 def _greyish(rgb):
+    # ceiling F0: F2F2F2 ("White, Darker 5%") is Excel's banded-row grey, not a mark; D9D9D9 ("Darker 15%") still counts
     r, g, b = (int(rgb[i:i + 2], 16) for i in (0, 2, 4))
-    return max(r, g, b) - min(r, g, b) <= 0x12 and 0x40 <= min(r, g, b) and max(r, g, b) <= 0xF4
+    return max(r, g, b) - min(r, g, b) <= 0x12 and 0x40 <= min(r, g, b) and max(r, g, b) <= 0xF0
 
 
 def _white(color, wb, floor=0xF0):
@@ -188,18 +244,60 @@ def marks(cell):
     """Client change markers: red text (often 変更箇所 / new or changed) and a highlight fill."""
     out = []
     v = cell.value
+    wb = cell.parent.parent
     runs = [i.font.color for i in v if isinstance(i, TextBlock) and i.font is not None] if isinstance(v, CellRichText) else []
-    if _reddish(cell.font.color if cell.font else None) or any(_reddish(c) for c in runs):
+    if _reddish(cell.font.color if cell.font else None, wb) or any(_reddish(c, wb) for c in runs):
         out.append("red")
     fill = cell.fill
     if fill is not None and fill.fill_type == "solid":
-        rgb = _rgb(fill.fgColor)
+        rgb = _resolved(fill.fgColor, wb)  # indexed/theme too: xls-converted specs carry indexed colours
         # only highlighter yellows (FFFF00, FFFF99, FFF2CC…): pastel blues/greens are table-header styling, not change marks
         if rgb and int(rgb[0:2], 16) >= 0xE0 and int(rgb[2:4], 16) >= 0xE0 and int(rgb[4:6], 16) <= 0xCC:
             out.append(f"fill {rgb}")
-        elif "grey-fill" in HINTS and (grey := _resolved(fill.fgColor, cell.parent.parent)) and _greyish(grey):
-            out.append(f"fill grey {grey}")
+        elif "grey-fill" in HINTS and rgb and _greyish(rgb):
+            out.append(f"fill grey {rgb}")
+    elif fill is not None and "grey-fill" in HINTS and fill.fill_type in GREY_PATTERNS:
+        out.append(f"fill grey {fill.fill_type}")
+    if cell.number_format == ";;;":
+        out.append("hidden format")  # Excel shows nothing for this cell
     return f" [{', '.join(out)}]" if out else ""
+
+
+def list_rules(ws):
+    """[(range, choices)] of the sheet's dropdown (list) validations; a same-sheet source range is read as its values."""
+    cached = getattr(ws, "_spec_lists", None)
+    if cached is None:
+        cached = []
+        for dv in ws.data_validations.dataValidation:
+            src = (dv.formula1 or "").strip()
+            if dv.type != "list" or not src:
+                continue
+            if len(src) >= 2 and src[0] == src[-1] == '"':
+                items = src[1:-1]
+            elif re.fullmatch(r"\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?", src):
+                cr = CellRange(src.replace("$", ""))
+                within = cr.max_row <= ws.max_row and cr.max_col <= ws.max_column and cr.size["rows"] * cr.size["columns"] <= 200
+                vals = [ws.cell(r, c).value for r in range(cr.min_row, cr.max_row + 1) for c in range(cr.min_col, cr.max_col + 1)] if within else []
+                items = ",".join(fmt_value(x) for x in vals if x is not None) or src
+            else:
+                items = src  # named range or another sheet: keep the reference
+            cached += [(r, items) for r in sorted(dv.sqref.ranges, key=lambda r: (r.min_row, r.min_col))]
+        ws._spec_lists = cached
+    return cached
+
+
+def cell_rules(cell):
+    """Markers that are not the value: the formula behind a cached result, dropdown choices, hyperlink target."""
+    out = []
+    formula = getattr(cell.parent.parent, "_spec_formulas", {}).get((cell.parent.title, cell.coordinate))
+    if formula:
+        out.append(f"[formula: {formula}]")
+    out += [f"[list: {items}]" for rng, items in list_rules(cell.parent)
+            if rng.min_row <= cell.row <= rng.max_row and rng.min_col <= cell.column <= rng.max_col]
+    link = cell.hyperlink and (cell.hyperlink.target or cell.hyperlink.location)
+    if link:
+        out.append(f"[link: {link}]")
+    return out
 
 
 def cell_text(cell):
@@ -217,9 +315,11 @@ def cell_text(cell):
             text = render([(bool(i.font.strike), i.text, white(i.font.color)) if isinstance(i, TextBlock) else (whole, str(i), hidden)
                            for i in v])
         else:
-            text = render([(whole, fmt_value(v), hidden)])
+            text = render([(whole, fmt_value(v, cell.number_format), hidden)])
     if text:
         text += marks(cell)
+    for rule in cell_rules(cell):
+        text = f"{text} {rule}" if text else rule
     if cell.comment is not None and cell.comment.text.strip():
         text += f" [comment: {cell.comment.text.strip()}]"
     return text
@@ -235,13 +335,14 @@ class Item:
 
 
 def sheet_rows(ws):
-    # a label merged over several rows applies to all of them (e.g. a step-matrix row heading): say so
-    spans = {(m.min_row, m.min_col): m.coord for m in ws.merged_cells.ranges if m.max_row > m.min_row}
+    # a merged label spans rows (a step-matrix row heading applies to all of them) or columns (a title bar): say so
+    spans = {(m.min_row, m.min_col): m.coord for m in ws.merged_cells.ranges}
+    list_rules(ws)  # resolve dropdown sources before iterating, so no cell is created mid-walk
     rows = []
     for row in ws.iter_rows():
         cells = {}
         for c in row:
-            if c.value is not None or c.comment is not None:
+            if c.value is not None or c.comment is not None or c.hyperlink is not None:
                 t = cell_text(c)
                 if t:
                     if (c.row, c.column) in spans:
@@ -374,8 +475,33 @@ def pair_key(sig):
     return re.sub(r" \[comment: [^\]]*\]", "", strip_marks(sig))
 
 
-def pair_items(old, new):
+def keyed_pairs(old, new, old_keys, new_keys, inner):
+    """Pair items whose keys match in order (difflib); `inner` pairs what is left between the matches."""
+    pairs = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False).get_opcodes():
+        pairs += list(zip(old[i1:i2], new[j1:j2])) if op == "equal" else inner(old[i1:i2], new[j1:j2])
+    return pairs
+
+
+def lead_keys(items, side):
+    """Each row's first cell (an id / No. column) when it is unique in this block, else a key nothing matches."""
+    keys = [pair_key(i.cells[min(i.cells)]) if i.cells else "" for i in items]
+    counts = Counter(keys)
+    return [k if k and counts[k] == 1 else (side, n) for n, k in enumerate(keys)]
+
+
+def pair_items(old, new, notes=None):
+    """Identical rows (ignoring marks and comments) pair first, then rows sharing a unique first cell, the rest fuzzily."""
+    exact = lambda items: [pair_key(i.sig) for i in items]
+    by_lead = lambda o, n: keyed_pairs(o, n, lead_keys(o, "old"), lead_keys(n, "new"), lambda a, b: fuzzy_pairs(a, b, notes))
+    return keyed_pairs(old, new, exact(old), exact(new), by_lead)
+
+
+def fuzzy_pairs(old, new, notes=None):
     if len(old) * len(new) > PAIR_LIMIT:
+        if notes is not None:
+            notes.append(f"  ! {len(old)} old x {len(new)} new items paired by position (block too large to align by "
+                         "content): an inserted or removed row shifts every change after it")
         n = min(len(old), len(new))
         return list(zip(old[:n], new[:n])) + [(o, None) for o in old[n:]] + [(None, r) for r in new[n:]]
     pairs, j = [], 0
@@ -395,11 +521,11 @@ def pair_items(old, new):
     return pairs
 
 
-def aligned_changes(old, new):
+def aligned_changes(old, new, notes=None):
     sm = difflib.SequenceMatcher(None, [i.sig for i in old], [i.sig for i in new], autojunk=False)
     for op, i1, i2, j1, j2 in sm.get_opcodes():
         if op != "equal":
-            yield from pair_items(old[i1:i2], new[j1:j2])
+            yield from pair_items(old[i1:i2], new[j1:j2], notes)
 
 
 def anchors(old, new):
@@ -413,9 +539,9 @@ def anchors(old, new):
 
 
 def diff_rows(old, new, records=None):
-    lines = []
+    lines, notes = [], []
     anchor = anchors(old, new) if records is not None else {}
-    for o, n in aligned_changes(old, new):
+    for o, n in aligned_changes(old, new, notes):
         if o and n:
             for col in sorted(set(o.cells) | set(n.cells)):
                 a, b = o.cells.get(col, ""), n.cells.get(col, "")
@@ -430,18 +556,20 @@ def diff_rows(old, new, records=None):
             lines.append(f"  - old row {o.where} removed: {row_summary(o)}")
             if records is not None:
                 records.append({"kind": "row removed", "old_ref": f"row {o.where}", "new_ref": None,
-                                "old": row_summary(o), "new": None, "tag": "", "old_row": o.where})
+                                "old": row_summary(o), "new": None, "tag": "", "old_row": o.where,
+                                "columns": sorted(o.cells)})
         elif n and n.cells:
             lines.append(f"  + row {n.where} added: {row_summary(n)}")
             if records is not None:
                 records.append({"kind": "row added", "old_ref": None, "new_ref": f"row {n.where}",
-                                "old": None, "new": row_summary(n), "tag": "", "old_row": anchor.get(n.where)})
-    return lines
+                                "old": None, "new": row_summary(n), "tag": "", "old_row": anchor.get(n.where),
+                                "columns": sorted(n.cells)})
+    return notes + lines
 
 
 def diff_drawn(old, new, label, seen=None, records=None):
-    lines = []
-    for o, n in aligned_changes(old, new):
+    lines, notes = [], []
+    for o, n in aligned_changes(old, new, notes):
         if seen is not None:
             seen.append((o, n))
         if records is not None:
@@ -458,24 +586,53 @@ def diff_drawn(old, new, label, seen=None, records=None):
             lines.append(f"  - {label} removed (was at {o.where}): {q(o.sig)}")
         else:
             lines.append(f"  + {label} added at {n.where}: {q(n.sig)}")
-    return lines
+    return notes + lines
 
 
 # ---------- workbooks ----------
 
+CHART_NOTE = "chart sheet — needs screenshot"
+
+
 class Book:
     def __init__(self, path):
         self.path = path
-        # data_only: show cached formula results like Excel does, not "=SUM(...)"
-        self.wb = openpyxl.load_workbook(path, rich_text=True, data_only=True)
+        try:
+            # data_only: show cached formula results like Excel does, not "=SUM(...)"
+            self.wb = openpyxl.load_workbook(path, rich_text=True, data_only=True)
+            formulas = openpyxl.load_workbook(path, rich_text=True, data_only=False)
+        except (zipfile.BadZipFile, InvalidFileException) as e:
+            sys.exit(f"{path}: not a readable .xlsx package ({e}); a password-protected or .xls file must be saved as a plain .xlsx first")
+        # openpyxl cannot calculate formulas. A cached result is shown with its formula (" [formula: …]") so a changed
+        # rule diffs even when the cache did not move; a missing cache is preserved explicitly instead of
+        # presenting a formula-only requirement as an empty cell or an unchanged sheet.
+        self.formula_gaps = []
+        self.wb._spec_formulas = {}
+        for ws in formulas:
+            for row in ws:
+                for cell in row:
+                    if cell.data_type == "f":
+                        formula = formula_text(cell.value)
+                        if self.wb[ws.title][cell.coordinate].value is None:
+                            self.wb[ws.title][cell.coordinate] = f"[UNCALCULATED FORMULA: {formula}]"
+                            self.formula_gaps.append({"sheet": ws.title, "ref": cell.coordinate, "formula": formula})
+                        else:
+                            self.wb._spec_formulas[(ws.title, cell.coordinate)] = formula
+        formulas.close()
         self.zip = zipfile.ZipFile(path)
         self.parts = sheet_parts(self.zip)
         self._cache = {}
 
+    def is_chart(self, name):
+        return isinstance(self.wb[name], Chartsheet)
+
     def sheet(self, name):
         if name not in self._cache:
-            shapes, pictures = drawing_items(self.zip, self.parts.get(name))
-            self._cache[name] = (sheet_rows(self.wb[name]), shapes, pictures)
+            if self.is_chart(name):  # a chart sheet has no cells; the chart itself needs a screenshot
+                self._cache[name] = ([], [], [])
+            else:
+                shapes, pictures = drawing_items(self.zip, self.parts.get(name))
+                self._cache[name] = (sheet_rows(self.wb[name]), shapes, pictures)
         return self._cache[name]
 
     def texts(self, name):
@@ -507,7 +664,18 @@ def match_renames(old, new, removed, added):
 
 
 def base_name(name):
-    return re.sub(r"^【[^】]*】", "", name)
+    """Sheet name without a 【tag】 prefix or a _v1.4 version suffix, for the rename hint."""
+    return re.sub(r"_v\d+(?:\.\d+)*", "", re.sub(r"^【[^】]*】", "", name))
+
+
+def sheet_state_line(old, old_name, new, new_name, records):
+    """A sheet that only changed visibility (hidden → visible is a reinstated version) is reported as a sheet line."""
+    a, b = old.wb[old_name].sheet_state, new.wb[new_name].sheet_state
+    if a == b:
+        return None
+    records.append({"kind": "sheet visibility", "sheet": new_name, "old_sheet": old_name, "new_sheet": new_name,
+                    "old_ref": None, "new_ref": None, "old": a, "new": b, "tag": "", "old_row": None})
+    return f"sheet {new_name}: {a} -> {b}"
 
 
 def sheet_lines(old, old_name, new, new_name, pics, records=None):
@@ -544,19 +712,31 @@ def extract_pictures(changes):
 
 
 def ranges(ref):
-    """'B46–C52, B334–C336' -> [(46, 52), (334, 336)]"""
+    """Parse cell rectangles, preserving columns as well as rows."""
     out = []
     for part in re.split(r"[,;]\s*", ref or ""):
-        rows = [int(x) for x in re.findall(r"[A-Z]+(\d+)", part)]
-        if rows:
-            out.append((min(rows), max(rows)))
+        cells = re.findall(r"\$?([A-Z]+)\$?(\d+)", part.upper())
+        if cells:
+            cols = [column_index_from_string(c) for c, _ in cells]
+            rows = [int(r) for _, r in cells]
+            out.append((min(cols), min(rows), max(cols), max(rows)))
     return out
 
 
 def annotate(records, trace_items):
     for r in records:
         row = r.get("old_row")
-        r["items"] = [i["id"] for i in trace_items if row and any(a <= row <= b for a, b in ranges(i.get("ref")))]
+        source = r.get("old_sheet", r.get("sheet"))
+        rects = ranges(r.get("old_ref"))
+        if not rects and row:
+            rects = [(c, row, c, row) for c in r.get("columns", [])]
+        r["items"] = [i["id"] for i in trace_items if source and i.get("sheet") == source and (
+            r["kind"] in ("sheet removed", "sheet renamed") or any(
+                a <= y and x <= b and c <= z and w <= d
+                for a, c, b, d in ranges(i.get("ref")) for x, w, y, z in rects))]
+        unscoped = [i["id"] for i in trace_items if not i.get("sheet")]
+        if unscoped:
+            r["annotation_warnings"] = {"unscoped_trace_ids": unscoped}
 
 
 def write_json(path, records, trace=None):
@@ -577,13 +757,21 @@ def diff_sheet_pair(old_path, new_path, old_sheet, new_sheet, pictures=False, js
         if name not in book.wb.sheetnames:
             sys.exit(f"sheet not found in {book.path}: {name!r} (sheets: {book.wb.sheetnames})")
     pics, records = [], []
-    lines = sheet_lines(old, old_sheet, new, new_sheet, pics, records)
     print(f"old: {old_path} [{old_sheet}]\nnew: {new_path} [{new_sheet}]")
+    state = sheet_state_line(old, old_sheet, new, new_sheet, records)
+    if state:
+        print(state)
+    if old.is_chart(old_sheet) or new.is_chart(new_sheet):
+        lines = [f"sheet {new_sheet}: {CHART_NOTE}"]
+        records.append({"kind": "chart sheet", "old_ref": None, "new_ref": None, "old": old_sheet, "new": new_sheet, "tag": "", "old_row": None})
+    else:
+        lines = sheet_lines(old, old_sheet, new, new_sheet, pics, records)
     print(heading(new, new_sheet, len(lines)))
     print("\n".join(lines))
-    print(f"total: {len(lines)} changed lines")
+    print(f"total: {len(lines) + bool(state)} changed lines")
     for r in records:
         r["sheet"] = new_sheet
+        r["old_sheet"], r["new_sheet"] = old_sheet, new_sheet
     if json_out:
         write_json(json_out, records, trace)
     if pictures and pics:
@@ -593,7 +781,8 @@ def diff_sheet_pair(old_path, new_path, old_sheet, new_sheet, pictures=False, js
 def diff_workbooks(old_path, new_path, pictures=False, json_out=None, trace=None):
     old, new = Book(old_path), Book(new_path)
     old_names, new_names = old.wb.sheetnames, new.wb.sheetnames
-    all_records = []
+    all_records, picture_changes = [], []
+    total = 0
     removed = [n for n in old_names if n not in new_names]
     added = [n for n in new_names if n not in old_names]
     renames = match_renames(old, new, removed, added)
@@ -601,21 +790,49 @@ def diff_workbooks(old_path, new_path, pictures=False, json_out=None, trace=None
     print(f"old: {old_path}\nnew: {new_path}")
     for n, (o, score) in renames.items():
         print(f"sheet renamed: {o} -> {n} ({score:.0%} of text shared)")
+        all_records.append({"kind": "sheet renamed", "sheet": n, "old_sheet": o, "new_sheet": n,
+                            "old_ref": None, "new_ref": None, "old": o, "new": n, "tag": "", "old_row": None})
+        total += 1
     for o in removed:
         if o not in renamed_from:
             hints = [n for n in added if n not in renames and (base_name(o) in n or base_name(n) in o)]
             hint = f" (possible rename, content differs: {', '.join(hints)})" if hints else ""
             print(f"sheet removed: {o}{hint}")
+            old_rows, old_shapes, old_pics = old.sheet(o)
+            records = [{"kind": "sheet removed", "old_ref": None, "new_ref": None,
+                        "old": o, "new": None, "tag": "", "old_row": None}]
+            lines = diff_rows(old_rows, [], records)
+            lines += diff_drawn(old_shapes, [], "shape text", records=records)
+            pics = []
+            lines += diff_drawn(old_pics, [], "picture", pics, records)
+            for r in records:
+                r.update(sheet=o, old_sheet=o, new_sheet=None)
+            all_records += records
+            picture_changes += [(o, a, b) for a, b in pics]
+            total += len(lines) + 1
     for n in added:
         if n not in renames:
             print(f"sheet added: {n}")
-    total, picture_changes = 0, []
+            all_records.append({"kind": "sheet added", "sheet": n, "old_sheet": None, "new_sheet": n,
+                                "old_ref": None, "new_ref": None, "old": None, "new": n, "tag": "", "old_row": None})
+            total += 1
     for name in new_names:
         source = name if name in old_names else renames.get(name, (None,))[0]
         pics, records = [], []
-        lines = sheet_lines(old, source, new, name, pics, records)
+        state = sheet_state_line(old, source, new, name, records) if source else None
+        if state:
+            print(state)
+            total += 1
+        if new.is_chart(name) or (source and old.is_chart(source)):
+            print(f"sheet {name}: {CHART_NOTE}")
+            records.append({"kind": "chart sheet", "old_ref": None, "new_ref": None, "old": source, "new": name, "tag": "", "old_row": None})
+            total += 1
+            lines = []
+        else:
+            lines = sheet_lines(old, source, new, name, pics, records)
         for r in records:
             r["sheet"] = name
+            r["old_sheet"], r["new_sheet"] = source, name
         all_records += records
         picture_changes += [(name, o, n) for o, n in pics]
         if lines:
@@ -638,6 +855,9 @@ def list_tagged(path, tag_text, sheets=None):
     for name in book.wb.sheetnames:
         if sheets and name not in sheets:
             continue
+        if book.is_chart(name):
+            print(f"sheet {name}: {CHART_NOTE}")
+            continue
         rows, shapes, _ = book.sheet(name)
         lines = [f"  row {r.where}: {row_summary(r)}" for r in rows if any(pat.search(t) for t in r.cells.values())]
         lines += [f"  shape text at {s.where}: {q(s.sig)}" for s in shapes if pat.search(s.sig)]
@@ -656,6 +876,9 @@ def list_struck(path):
     label = "items with struck text" + (f" or {'/'.join(sorted(HINTS))} hints" if HINTS else "")
     total = 0
     for name in book.wb.sheetnames:
+        if book.is_chart(name):
+            print(f"sheet {name}: {CHART_NOTE}")
+            continue
         rows, shapes, _ = book.sheet(name)
         lines = [f"  {get_column_letter(c)}{r.where}: {q(t)}" for r in rows for c, t in sorted(r.cells.items()) if marked(t)]
         lines += [f"  shape text at {s.where}: {q(s.sig)}" for s in shapes if marked(s.sig)]
@@ -670,6 +893,9 @@ def dump(path):
     book = Book(path)
     print(f"workbook: {path} (full dump)")
     for name in book.wb.sheetnames:
+        if book.is_chart(name):
+            print(f"sheet {name}: {CHART_NOTE}")
+            continue
         rows, shapes, _ = book.sheet(name)
         lines = [f"  row {r.where}: {row_summary(r)}" for r in rows if r.cells]
         lines += [f"  shape text at {s.where}: {q(s.sig)}" for s in shapes]

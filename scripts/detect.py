@@ -14,11 +14,18 @@ runners, CI build steps, existing e2e folders.
 
 It also scans the source for config keys the code reads that no env/config file declares (make_env.py cannot
 neutralise those: the code's default — possibly a real URL — is used) and for hard-coded outbound addresses (any
-scheme, host:port, IPs) in source and config files.
+scheme, host:port, IPs) in source and config files — hosts are printed as `<redacted host N>` (scheme, port, count
+and file kept) unless local or a compose service name, so no config value leaks into the report or the --json file.
 Everything it could not determine is printed under "Gaps": setup must check each one by reading the code.
+
+The key rules (ENV_RULES / classify), the lenient config parser and the port bind test live in
+templates/stack/make_env.py — one source of truth, so the groups here are exactly what make_env.py will do.
 """
-import json, re, socket, sys
+import argparse, json, re, sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "templates" / "stack"))
+from make_env import classify, config_keys, lenient_json, port_state  # noqa: E402
 
 SKIP = {"node_modules", ".git", "dist", "build", ".next", "vendor", "coverage", "tmp", ".turbo", "bin", "obj", ".venv",
         "venv", "__pycache__", "target", ".gradle", ".dart_tool", "Pods", ".idea", ".vs"}
@@ -102,70 +109,7 @@ def walk(r):
                 yield p
 
 
-def busy(port):
-    if port < 1024:
-        return None  # privileged: cannot be bound by a user process at all — the local env needs another port
-    with socket.socket() as s:
-        try:
-            s.bind(("127.0.0.1", port))
-            return False
-        except OSError:
-            return True
-
-
-def classify(key):  # mirrors make_env.py's rules, so the dev sees in advance what will be neutralised
-    k = key.upper().replace(":", "_").replace(".", "_").replace("-", "_")
-    if re.search(r"(ORIGIN|CORS|ALLOWEDHOSTS|ALLOWED_HOSTS)", k) or k.endswith("_DOMAIN"):
-        return "cors/origin"
-    if re.search(r"(^|_)(DB|DATABASE|RDS|MYSQL|PG|POSTGRES|MSSQL|REDIS|MONGO|CONNECTIONSTRINGS)(_|$)", k):
-        return "db"
-    if re.search(r"(URL|URI|ENDPOINT|WEBHOOK|_BASE|_TARGET|_ADDR|_ADDRESS|_DSN|_BROKERS?)$", k):
-        return "endpoint"
-    if re.search(r"(TOKEN|SECRET|PASSWORD|_KEY$|_KEY_|APIKEY|CREDENTIAL|SERVICE_ACCOUNT|_AUTHORIZATION)", k):
-        return "secret"
-    if re.search(r"(URL|ENDPOINT|WEBHOOK)", k):
-        return "endpoint"
-    if k.endswith("PORT"):
-        return "port"
-    if re.search(r"(_HOST$|_HOST_)", k):
-        return "host"
-    return "other"
-
-
-def flat(d, prefix=""):
-    if isinstance(d, dict):
-        for k, v in d.items():
-            yield from flat(v, f"{prefix}{k}:")
-    else:
-        yield prefix.rstrip(":"), d
-
-
-def config_keys(p, text):
-    """Key names (Section:Key) of a config file; values only to look for addresses / ports, never printed."""
-    if p.suffix == ".json":
-        t = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-        t = re.sub(r"(^|[^:\"])//.*$", r"\1", t, flags=re.M)      # // comments (not inside https://)
-        t = re.sub(r",(\s*[}\]])", r"\1", t)                       # trailing commas
-        try:
-            return dict(flat(json.loads(t, strict=False)))  # strict=False: raw newlines inside strings, as .NET accepts
-        except ValueError:
-            return None  # caller reports it as a gap
-    if p.suffix == ".properties":
-        return dict(re.findall(r"^\s*([\w.\-]+)\s*[=:]\s*(.*)$", text, re.M))
-    if p.suffix in (".yml", ".yaml"):  # indentation-based key paths, good enough for names
-        out, path = {}, []
-        for line in text.splitlines():
-            m = re.match(r"^(\s*)([\w.\-]+):\s*(.*)$", line)
-            if not m or line.lstrip().startswith("#"):
-                continue
-            depth = len(m[1]) // 2
-            path = path[:depth] + [m[2]]
-            if m[3] and not m[3].startswith("#"):
-                out[":".join(path)] = m[3]
-        return out
-    if p.suffix == ".py":
-        return dict(re.findall(r"^([A-Z][A-Z0-9_]+)\s*=\s*(.*)$", text, re.M))
-    return dict(re.findall(r"^\s*([\w.\-]+)\s*=\s*(.*)$", text, re.M))
+PORT_TEXT = {"busy": "BUSY", "privileged": "privileged (<1024) — override", "invalid": "invalid (not 1..65535) — fix the source"}
 
 
 def norm(k):  # .NET maps Section:Key to env Section__Key; compare names case-insensitively
@@ -176,7 +120,7 @@ def deps_of(p, text):
     tags, ver = set(), {}
     name = p.name
     if name == "package.json":
-        j = json.loads(text or "{}")
+        j = lenient_json(text or "{}")  # ValueError if still unreadable: the caller lists the file as unparsed
         deps = {**j.get("dependencies", {}), **j.get("devDependencies", {})}
         tags |= {v for k, v in NODE.items() if k in deps}
         tags |= {f"cloud:aws:{k.removeprefix('@aws-sdk/client-')}" for k in deps if k.startswith("@aws-sdk/client-")}
@@ -221,14 +165,18 @@ def deps_of(p, text):
 def inspect(repo):
     r = Path(repo).resolve()
     info = {"repo": str(r), "stack": [], "packages": {}, "versions": {}, "env": {}, "config": {}, "ports": {}, "compose": {},
-            "ci": {}, "lint": [], "existing_e2e": []}
+            "ci": {}, "lint": [], "existing_e2e": [], "unparsed_config": []}
     all_files = [p for p in walk(r) if "e2e-playwright" not in p.relative_to(r).parts]  # our own tests package is not the app
     rel = lambda p: str(p.relative_to(r))
-    stack, ports, keys, cfg_vals = set(), {}, {}, {}
+    stack, ports, keys, cfg_vals, services = set(), {}, {}, {}, set()
     # packages (monorepo-aware)
     for p in all_files:
         if (p.name in MANIFESTS or p.suffix == ".csproj") and len(p.relative_to(r).parts) <= 5:
-            tags, ver, cmds = deps_of(p, read(p))
+            try:
+                tags, ver, cmds = deps_of(p, read(p))
+            except ValueError:  # broken manifest: still a package of that language, its deps go to the gaps
+                info["unparsed_config"].append(rel(p))
+                tags, ver, cmds = ({"lang:node"} if p.name == "package.json" else set()), {}, {}
             stack |= tags
             pkg = rel(p.parent) or "."
             e = info["packages"].setdefault(pkg, {"manifests": [], "stack": set(), "commands": {}})
@@ -262,7 +210,6 @@ def inspect(repo):
                 ports[f"{k}={v} ({rp})"] = int(v)
     # config files (key names; values only scanned for ports / addresses)
     cfg_files = sorted({q for g in CONFIG_GLOBS for q in r.glob(f"**/{g}") if not SKIP & set(q.relative_to(r).parts) and q.is_file()})
-    info["unparsed_config"] = []
     for p in cfg_files:
         t = read(p)
         if p.name == "launchSettings.json":  # dev launch profiles: only their ports matter
@@ -284,11 +231,15 @@ def inspect(repo):
         if tag in stack and not any(tag in pkg["stack"] and pkg["commands"] and any("port" in str(c) for c in pkg["commands"].values())
                                     for pkg in info["packages"].values()):
             ports[f"{tag} default"] = dflt
-    info["ports"] = {k: {True: "BUSY", False: "free", None: "privileged (<1024) — override"}[busy(v)] for k, v in ports.items()}
+    for k, v in ports.items():
+        s = port_state(v)
+        info["ports"][k] = PORT_TEXT.get(s, s)
     for p in all_files:
         rp = rel(p)
         if re.search(r"(^|/)(docker-)?compose[\w.-]*\.ya?ml$", rp) and len(p.relative_to(r).parts) <= 3:
-            info["compose"][rp] = re.findall(r"^\s+image:\s*(\S+)", read(p), re.M)
+            t = read(p)
+            info["compose"][rp] = re.findall(r"^\s+image:\s*(\S+)", t, re.M)
+            services |= set(re.findall(r"^  ([\w.-]+):\s*(?:#.*)?$", t, re.M))  # service names are legitimate hosts between containers
         elif re.search(r"^\.github/workflows/.+\.ya?ml$|(^|/)\.gitlab-ci\.yml$|azure-pipelines[\w.-]*\.yml$|Jenkinsfile$", rp):
             t = read(p)
             if m := re.search(r"(node|python|go|dotnet|java)-version:\s*['\"]?([\w.x]+)", t):
@@ -308,21 +259,24 @@ def inspect(repo):
         info["tsconfig"][rel(p)] = {"include": inc[1].strip() if inc else None, "exclude": exc[1].strip() if exc else None,
                                     "takes_tests_dir": bool(inc and re.search(r'"\*\*/\*', inc[1])) and not (exc and "e2e-playwright" in exc[1])}
     info["stack"] = sorted(stack)
-    scan_code(r, all_files, info, keys, cfg_vals)
+    scan_code(r, all_files, info, keys, cfg_vals, services)
     info["gaps"] = gaps(r, info)
     return info
 
 
-def scan_code(r, all_files, info, declared, cfg_vals):
+def scan_code(r, all_files, info, declared, cfg_vals, services=()):
     """Config keys read in code but declared nowhere; hard-coded addresses in app source and config values."""
-    used, hosts, exts, n = {}, {}, {}, 0
+    used, hosts, exts, n, redacted = {}, {}, {}, 0, {}
     known = {norm(k) for k in declared}
 
-    def hit(addr, where):
+    def hit(addr, where):  # hosts are never printed: <redacted host N> keeps scheme / port / count / file, not the name
         h = addr.lower()
         bare = re.sub(r"^\w[\w+.-]*://", "", h).split(":")[0]
-        if not LOCAL.match(bare) and not QUIET_HOSTS.search(bare):
-            c = hosts.setdefault(h, [0, where]); c[0] += 1
+        if LOCAL.match(bare) or QUIET_HOSTS.search(bare):
+            return
+        if bare not in services:
+            h = h.replace(bare, redacted.setdefault(bare, f"<redacted host {len(redacted) + 1}>"))
+        c = hosts.setdefault(h, [0, where]); c[0] += 1
 
     for p in all_files:
         rp = str(p.relative_to(r))
@@ -377,11 +331,16 @@ def gaps(r, i):
     if not roles & {"db"} and (i["env"]["keys_by_rule"].get("db") or any(i["compose"].values())):
         g.append("DB keys or compose services exist but no known DB driver — find the engine and client by hand")
     if i["unparsed_config"]:
-        g.append(f"config files detect could not parse (keys unknown) — read them by hand: {', '.join(i['unparsed_config'])}")
+        g.append(f"files detect could not parse (keys / deps unknown) — read them by hand: {', '.join(i['unparsed_config'])}")
     if not i["env"]["files"]:
         g.append("no env or config files — every key comes from code; use the 'read in code' list below as the key list")
     if not i["ports"]:
         g.append("no port found — read the start command / framework config for the app port")
+    if bad := [k for k, s in i["ports"].items() if s.startswith("invalid")]:
+        g.append(f"ports outside 1..65535 — fix them at the source: {', '.join(bad)}")
+    if unk := [k for k, s in i["ports"].items() if s.startswith("unknown")]:
+        g.append(f"bind test could not run for {len(unk)} port(s) ({i['ports'][unk[0]]}; a sandbox?) — check by hand that they are free: "
+                 f"{', '.join(unk[:8])}")
     if "config:user-secrets" in i["stack"]:
         g.append(".NET user-secrets in use: real values live outside the repo (~/.microsoft/usersecrets) — the local env must override every key they set")
     if any(t.startswith("rpc:grpc") for t in i["stack"]):
@@ -435,14 +394,14 @@ def summary(i):
 
 
 def main(argv):
-    out = None
-    if "--json" in argv:
-        k = argv.index("--json"); out = argv[k + 1]; del argv[k:k + 2]
-    res = [inspect(a) for a in argv]
+    ap = argparse.ArgumentParser(description="read-only repo inspection for /dev2-workflow:setup (key names, never values)")
+    ap.add_argument("repos", nargs="+"); ap.add_argument("--json", metavar="OUT", help="also write the full result as JSON")
+    a = ap.parse_args(argv)
+    res = [inspect(x) for x in a.repos]
     print("\n\n".join(summary(i) for i in res))
-    if out:
-        Path(out).write_text(json.dumps(res, ensure_ascii=False, indent=1, default=sorted), encoding="utf-8")
-        print(f"\njson: {Path(out).resolve()}")
+    if a.json:
+        Path(a.json).write_text(json.dumps(res, ensure_ascii=False, indent=1, default=sorted), encoding="utf-8")
+        print(f"\njson: {Path(a.json).resolve()}")
     return res
 
 
