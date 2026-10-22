@@ -96,7 +96,7 @@ def main():
     (run / "fix-plan.md").write_text("| TC-buy-0003 | NG | test script | wait for the toast | QA |\n")
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.report(run)
-    assert "Fix plan (next round)" in (run / "report/index.html").read_text() and "wait for the toast" in (run / "report/index.html").read_text()
+    assert "<h2>Fix plan</h2>" in (run / "report/index.html").read_text() and "wait for the toast" in (run / "report/index.html").read_text()
     assert "evidence/TC-buy-0001/output_s3_qa-hulft_develop_%E4%BE%9D%E9%A0%BC_46B1051-20261120.txt" in page
     assert "<pre>a,b</pre>" in page and "connectSecApp://x" in page  # text/json evidence is inline, not a download
     import re as _re
@@ -115,6 +115,43 @@ def main():
     assert got["B"]["status"] == "Pending" and "TBL7" in got["B"]["reason"]
     assert got["C"]["status"] == "Pending" and got["C"]["reason"] == "verifier: not checked"
     assert got["D"]["status"] == "NG"
+    # split verifiers: one verdict file per agent, applied together
+    (run2 / "results.json").write_text(json.dumps({"cases": [
+        {"id": "A", "status": "OK", "reason": "", "note": ""}, {"id": "C", "status": "OK", "reason": "", "note": ""}]}))
+    (d / "v2.json").write_text('{"cases":[{"id":"C","verdict":"confirmed","reason":"mail shown"}]}')
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.main(["verdicts", str(run2), str(d / "v.json"), str(d / "v2.json")])
+    got = json.loads((run2 / "results.json").read_text())
+    assert [c["status"] for c in got["cases"]] == ["OK", "OK"] and len(got["verifier"]["files"]) == 2, got
+    # re-run pass: a verdict older than the report a result came from judged other evidence -> not checked;
+    # the pass's own verifier file (newer) counts, whatever order the files are given in
+    t0 = time.time()
+    (run2 / "pw-report-pass2.json").write_text("{}"); os.utime(run2 / "pw-report-pass2.json", (t0 + 10, t0 + 10))
+    os.utime(d / "v.json", (t0, t0)); os.utime(d / "v2.json", (t0, t0))
+    (run2 / "results.json").write_text(json.dumps({"cases": [
+        {"id": "A", "status": "OK", "pass": "pw-report.json"}, {"id": "C", "status": "OK", "pass": "pw-report-pass2.json"}]}))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.verdicts(run2, [d / "v.json", d / "v2.json"])
+    got = {c["id"]: c for c in json.loads((run2 / "results.json").read_text())["cases"]}
+    assert got["A"]["status"] == "OK" and got["C"]["reason"] == "verifier: not checked", got
+    (run2 / "results.json").write_text(json.dumps({"cases": [
+        {"id": "A", "status": "OK", "pass": "pw-report.json"}, {"id": "C", "status": "OK", "pass": "pw-report-pass2.json"}]}))
+    (d / "v-pass2.json").write_text('{"cases":[{"id":"C","verdict":"unconfirmed","reason":"toast cut off"}]}')
+    os.utime(d / "v-pass2.json", (t0 + 20, t0 + 20))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.verdicts(run2, [d / "v-pass2.json", d / "v.json", d / "v2.json"])
+    got = {c["id"]: c for c in json.loads((run2 / "results.json").read_text())["cases"]}
+    assert got["A"]["status"] == "OK" and got["C"]["reason"] == "verifier: toast cut off", got
+    # subset run (--only): other cases are left out, not Not test; coverage speaks only for their spec items
+    (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-1", "title": "a", "tc": ["TC-buy-0001"]},
+                                                        {"id": "S-2", "title": "b", "tc": ["TC-buy-0006"]}]}))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.main(["collect", str(run), str(d / "cases.json"), "--only", "TC-buy-0001,TC-buy-0003,TC-buy-0009"])  # 0009 obsolete
+        run_results.report(run, d / "trace.json")
+    sub = json.loads((run / "results.json").read_text())
+    assert [c["id"] for c in sub["cases"]] == ["TC-buy-0001", "TC-buy-0003"] and sub["only"] == ["TC-buy-0001", "TC-buy-0003"]
+    page = (run / "report/index.html").read_text()
+    assert "Spec coverage (subset run: 2 cases)" in page and "1/1 spec items" in page, page[page.find("Spec coverage"):][:200]
     print("ok")
 
 

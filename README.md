@@ -45,7 +45,7 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 | Command | Step |
 |---|---|
 | `/dev2-workflow:setup` | **once per project**: inspects the repo, asks what code can't tell, generates config, `qa/profile.md`, auth/DB helpers, local DB, checklist |
-| `/dev2-workflow:qa-flow <feature>` | whole flow, stops at checkpoints, resumes from `qa/<feature>/status.json` |
+| `/dev2-workflow:qa-flow <feature>` | whole flow, stops at checkpoints, resumes from `qa/<feature>/status.json`; add `--code <ticket>` to implement the spec in the app too (spec → cases → audit → code → run → report) |
 | `/dev2-workflow:spec-analyze` | spec → `analysis.md`, `trace.json`; asks for screenshots of images/shapes |
 | `/dev2-workflow:qa-questions` | Q&A Excel for client/PM in the client's language(s); re-run to read answers |
 | `/dev2-workflow:testcase-gen` | test cases in the team Excel format (stable `TC-` ids) |
@@ -53,16 +53,22 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 | `/dev2-workflow:test-run` | fresh local DB (dev dump or migrate) → Playwright UI/API/batch (video, trace, DB, logs) → verifier |
 | `/dev2-workflow:report-deploy` | HTML report → Excel results → Cloudflare Pages (VFA, behind Access) |
 | `/dev2-workflow:spec-diff` | new spec version → changed items, impacted cases, new questions |
+| `/dev2-workflow:spec-to-code` | spec change → plan (`--plan`: approve it first; any open question always stops to ask) → app code on your branch → independent spec review → unit tests + the affected test cases → PR description (uncommitted) |
+| `/dev2-workflow:golden-check` | plugin regression: freeze a feature + a trusted manual test case sheet once, then re-run testcase-gen + audit after prompt changes and compare matched / missed / extra with the last run |
 
 Each step also runs on its own; it names the step to run first when its input is missing. Common entry points:
 - **full flow from a spec**: `qa-flow <feature>` (or the steps in order);
 - **the team already has test cases**: `testcase-gen` → "Existing test cases" (`tc_xlsx.py import`, original file untouched), then `test-run`;
 - **only a Q&A list from a spec**: `spec-analyze` → `qa-questions`;
 - **the client sent a new spec version**: `spec-diff` → `testcase-gen` → `test-run`;
-- **re-publish an existing run**: `report-deploy`.
+- **client answers came back** (at any step): `qa-flow <feature>` notices them → `qa-questions` (Mode B) → `testcase-gen` → audit;
+- **fix test scripts from a run's fix plan**: `test-run` "Re-run pass" (same run folder, then re-publish);
+- **re-publish an existing run**: `report-deploy`;
+- **implement a spec change in the app**: `spec-to-code` (reuses the feature's spec-diff, then runs the affected cases);
+- **spec → test cases → audit → code → run → report in one command**: `qa-flow <feature> <new spec> --code <ticket>`.
 
 First run in a repo: `/dev2-workflow:setup`. Everything goes to a **workspace outside git** (default
-`<repo parent>/dev2-workspace/<repo-name>/`, mapped in `~/.dev2-workflow/projects.json`) — the project repo only gets the Playwright tests in `tests/e2e-playwright/`, which you review and commit
+`<repo parent>/dev2-workspace/<repo-name>/`, mapped in `~/.dev2-workflow/projects.json`) — the project repo only gets the Playwright tests in `tests/e2e-playwright/` (plus your app changes from `spec-to-code`, left uncommitted), which you review and commit
 ([docs/tests-in-repo.md](docs/tests-in-repo.md)). It reuses a known **profile** from `profiles/` when the
 project matches one (each profile's `profile.md` says what it covers), otherwise writes the project's own `qa/profile.md` +
 helpers, and can offer them back as a new profile.
@@ -91,8 +97,8 @@ VFA account id: `68ade6e915535e84a24015c51b90317b`. Never reuse existing Workers
 .claude-plugin/       plugin.json, marketplace.json
 skills/<step>/        one SKILL.md per command (generic — no project knowledge)
 profiles/<name>/      reusable client patterns: profile.md, helpers/, env.example, common-cases.md, config
-agents/               testcase-auditor, expectation-verifier (independent reviewers)
-scripts/              spec_xlsx.py · spec_diff.py · qa_xlsx.py · tc_xlsx.py · run_results.py · restore_{mssql,mysql,postgres}.sh · deploy.sh
+agents/               testcase-auditor, expectation-verifier, code-spec-reviewer, golden-matcher (independent reviewers)
+scripts/              spec_xlsx.py · spec_diff.py · qa_xlsx.py · tc_xlsx.py · run_results.py · status.py · golden_compare.py · restore_{mssql,mysql,postgres}.sh · deploy.sh
 templates/            Testcase_template.xlsx (VFA layout) · playwright/ (generic core) · db/{mssql,mysql,postgres}/ · project/
 tests/                one runnable check per script
 ```
@@ -103,10 +109,12 @@ tests/                one runnable check per script
 for t in tests/test_*.py; do uv run -q --with openpyxl python -W ignore "$t"; done; bash tests/test_deploy.sh
 ```
 
-Plugin regression eval (after changing any skill prompt): pick a project with a trusted manual test case file, re-run `testcase-gen` + `testcase-audit` on its spec and compare matched / missing / extra cases with that
-file (golden set).
+Plugin regression eval (after changing any skill prompt): `/dev2-workflow:golden-check run` in a project with a frozen golden
+case (`golden-check freeze` once, from a trusted manual test case file). `claude plugin eval` does not fit this check: it has
+no script graders, and its runs start in an empty sandbox that can't hold client specs or read the workspace.
 
 ## Credits
 
 `scripts/spec_diff.py` — workbook diff engine (row alignment by content, strikethrough / comment / shape / picture
-awareness, sheet rename detection) by Long, from spec-to-pr; dev2-workflow added `--sheets`, `--json`, `--trace`.
+awareness, sheet rename detection) by Long, from spec-to-pr; dev2-workflow added `--sheets`, `--json`, `--trace`, `--tag`,
+`--hints` (opt-in grey-fill / white-text deletion marks per client, `config.spec_hints`).

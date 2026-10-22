@@ -6,11 +6,17 @@ description: Build the HTML report for a test run, write results back into the t
 # report-deploy
 
 Read `PLUGIN/docs/conventions.md` first. Input: the run dir (default: latest `qa/<feature>/run-*`). No run with a
-`results.json` → `/dev2-workflow:test-run` first. A run without `verdicts.json` (verifier not run) → its OKs are
-unverified: say so to the dev before deploying.
+`results.json` → `/dev2-workflow:test-run` first. A run whose `results.json` has no `verifier` block (verdicts never
+applied) → its OKs are unverified: say so to the dev before deploying.
 
-0. Precondition: status.json `step: test-run`, `waiting_on: reviewed` (the dev looked at the local preview). If not, build/serve
-   the preview as in test-run step 8 and stop. Deploying publishes the report: confirm with the dev in this conversation.
+0. A subset run (`only` in its `results.json`) is never deployed or written to the Excel: tell the dev and stop.
+   Review is a fact about this run, not the feature: `uv run PLUGIN/scripts/status.py next qa/<feature>` shows it for the
+   newest full run (`facts.run.reviewed`); for an older run being re-published, `<run>/state.json` `reviewed.results`
+   must equal the sha256 of its `results.json` (a re-run pass since the review = not reviewed).
+   Deploying publishes the report, so it needs the dev's OK in this conversation — one question covers both:
+   - reviewed, and the dev already said "publish" in this conversation (test-run step 8) → go on;
+   - otherwise serve the preview (test-run step 8) and ask **"Reviewed — publish now?"**; yes →
+     `uv run PLUGIN/scripts/status.py run <run> reviewed` and go on; anything else → stop.
 1. Rebuild the report (results may have changed since the preview): `uv run PLUGIN/scripts/run_results.py report <run> --trace qa/<feature>/trace.json`
 2. Results → Excel (round from `<run>/meta.json`):
    `uv run PLUGIN/scripts/tc_xlsx.py results <run>/results.json qa/<feature>/Testcase_<feature>.xlsx --sheet <cases.json sheet> --round <n>`
@@ -20,10 +26,13 @@ unverified: say so to the dev before deploying.
    `PLUGIN/scripts/deploy.sh <run>/report <config.cloudflare.pages_project> <config.cloudflare.account_id> <feature>-<run dir name>`
    **One Pages project per client project** — always `config.cloudflare.pages_project` (never a name made from the
    feature or run). Each run is a preview deployment on branch `<feature>-<run>`:
-   `https://<feature>-<run>.<pages_project>.pages.dev`. The project is created on the first deploy only.
+   `https://<feature>-<run>.<pages_project>.pages.dev`; re-publishing the run after a re-run pass updates the same URL.
+   The project is created on the first deploy only.
    - exit 2 → wrong account: tell the dev to `npx wrangler login` with their @vitalify.asia account. Stop.
    - exit 3 → the URL is reachable without Access: **do not share it**; point the dev to README "Cloudflare Access setup". Stop.
 4. Print: counts per status, the `REPORT_URL`, and the **Outputs** block (local `report/index.html`, Excel with results,
    `fix-plan.md`), and the fix plan rows (NG / Pending / Not test with cause and next action). NG / Pending do not block
-   a deploy; the next round starts from the fix plan.
-5. `status.json` → `{"step": "done", "report_url": "…"}`.
+   a deploy; the next re-run pass starts from the fix plan (test-run "Re-run pass").
+5. `uv run PLUGIN/scripts/status.py run <run> deployed <REPORT_URL>` — records it in `<run>/state.json` and sets the
+   feature `done` (with `report_url`) only when `status.json` is about this run, so re-publishing an older run never
+   overwrites a newer run's state.

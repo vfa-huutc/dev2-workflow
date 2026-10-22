@@ -11,7 +11,9 @@ Input: feature slug, new spec file, and which sheet replaces which (e.g. `…_v1
 Needs the earlier `analysis.md` + `trace.json` of the feature; none → this is a first analysis: run `/dev2-workflow:spec-analyze` instead.
 
 1. Copy the new file into `qa/<feature>/spec/` and dump it:
-   `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>`
+   `uv run PLUGIN/scripts/spec_xlsx.py qa/<feature>/spec/<new file> qa/<feature>/spec/dump-<ver>` (+ `--hints` when
+   `config.spec_hints` is set, here and in step 2 — conventions "Spec hints"; a cell that only turned grey or white is
+   tagged `[white text only]` or shows the new ` [fill grey …]` marker: check it against profile "Spec reading")
    (non-Excel specs: read old and new side by side page by page instead of steps 2–3's script).
 2. **Content diff** with `spec_diff.py` (engine by Long: rows aligned by content, strikethrough-, comment-, shape- and
    picture-aware; never diff by cell coordinate):
@@ -33,5 +35,8 @@ Needs the earlier `analysis.md` + `trace.json` of the feature; none → this is 
    version. Keep every id. Do **not** edit `cases.json`; `/dev2-workflow:testcase-gen` applies the actions (it reads
    `spec-diff-*.md` not yet applied and marks the file `applied` at the end).
 6. New questions → append to `qa.json` and run the `/dev2-workflow:qa-questions` write step.
-7. `status.json` → `{"step": "spec-diff", "version": "<ver>", "waiting_on": "testcase-gen"}`; print the **Outputs** block
+7. `uv run PLUGIN/scripts/status.py set qa/<feature> spec-diff testcase-gen version=<ver>` — or `… spec-diff screenshots
+   version=<ver>` while step 2's screenshots are missing: list them and ask the dev to add them (then finish the
+   changes they cover) or continue without them (those changes become new questions; `… spec-diff testcase-gen`
+   with `notes=`). Print the **Outputs** block
    (conventions): `spec-diff-<ver>.md`, `spec/diff-<ver>.json`, `spec/dump-<ver>/`, updated `analysis.md`, `trace.json`.
