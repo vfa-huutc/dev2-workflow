@@ -51,8 +51,9 @@ def save_attachments(result, dest, prefix):
     for a in result.get("attachments", []):
         ctype = a.get("contentType", "")
         ext = {"video": ".webm", "trace": ".zip", "screenshot": ".png"}.get(a["name"]) or (
-            ".json" if ctype == "application/json" else ".md" if a["name"] == "error-context"
-            else ".txt" if ctype.startswith("text/") and not Path(a["name"]).suffix else "")
+            "" if Path(a["name"]).suffix else
+            {"image/png": ".png", "image/jpeg": ".jpg", "video/webm": ".webm", "application/json": ".json"}.get(ctype)
+            or (".md" if a["name"] == "error-context" else ".txt" if ctype.startswith("text/") else ""))
         safe = re.sub(r"[^\w.-]+", "_", a["name"]).strip("_") or "attachment"  # names may hold s3://…/#file paths
         target = dest / f"{prefix}{safe}{ext}"
         i = 1
@@ -231,6 +232,7 @@ def collect(run_dir, cases_path, meta_path=None):
         if key in pinned and pinned[key] != meta.get(key):
             raise ValueError(f"{key} is pinned at the first collection of this run directory; collect another selection in a new run directory")
     ev_root = run / "report" / "evidence"
+    shutil.rmtree(ev_root, ignore_errors=True)  # re-collect = fresh copy; stale or duplicated files never survive
     ev_root.mkdir(parents=True, exist_ok=True)
     out = []
     for tc, case in cases.items():
@@ -266,6 +268,7 @@ def collect(run_dir, cases_path, meta_path=None):
             evidence = all_evidence
         c = {"id": tc, "title": title, **current, "status": current["execution_status"],
              "reason": current["execution_reason"], "note": current["execution_note"], "evidence": evidence, "history": history,
+             "assumption": bool(case.get("assumption")),
              "case_snapshot": case, "case_revision": case_revision(case), "verification": {"verdict": "not_checked"}}
         c["result_revision"] = result_revision(c)
         if c["execution_status"] in SUCCESS:
@@ -437,7 +440,8 @@ def report(run_dir, trace_path=None):
         cls = c["status"].replace(" ", "")
         # final-screen thumbnail in the table, so UI evidence is visible without opening each case
         files = [e["file"] for e in c["evidence"] if e.get("file")]
-        shot = next((f for f in reversed(files) if f.endswith(".png") and not f.startswith("attempt1-")), None)
+        pngs = [f for f in files if f.endswith(".png") and not f.startswith("attempt1-")]
+        shot = next((f for f in reversed(pngs) if f.startswith("screenshot")), pngs[-1] if pngs else None)  # final screen first
         thumb = (f"<a href='#{esc(c['id'])}'><img class=thumb loading=lazy src='evidence/{quote(c['id'])}/{quote(shot)}' alt=''></a>" if shot else "") + (
             "<span class=vid>▶ video</span>" if any(f.endswith(".webm") for f in files) else "")
         rows.append(f"<tr data-case='{esc(c['id'])}'><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
@@ -466,13 +470,16 @@ def report(run_dir, trace_path=None):
         dangling = [i for i in items if any(t not in by_id for t in i.get("tc", []))]
         covered = [i for i in items if i.get("tc") and all(t in by_id for t in i["tc"])]
         all_nt = [i for i in items if i.get("tc") and all(by_id.get(t, {}).get("status", "Not test") == "Not test" for t in i["tc"])]
-        assumed = [i for i in items if i.get("assumption_only")]
+        assumed = [i for i in items if i.get("assumption_only") or (
+            i.get("tc") and all(by_id.get(t, {}).get("assumption") for t in i["tc"]))]
         li = lambda xs: "".join(f"<li>{esc(i['id'])} {esc(i.get('title'))}</li>" for i in xs) or "<li>none</li>"
         cov = (f"<h2>Spec coverage</h2><p>{len(covered)}/{len(items)} spec items have valid test cases.</p>"
                f"<details><summary>No test case ({len(no_tc)})</summary><ul>{li(no_tc)}</ul></details>"
                f"<details><summary>Unknown case references ({len(dangling)})</summary><ul>{li(dangling)}</ul></details>"
                f"<details><summary>Covered only by assumption-based cases ({len(assumed)})</summary><ul>{li(assumed)}</ul></details>"
                f"<details><summary>All cases Not test ({len(all_nt)})</summary><ul>{li(all_nt)}</ul></details>")
+    fp = run / "fix-plan.md"
+    plan = f"<h2>Fix plan (next round)</h2><pre>{esc(fp.read_text(encoding='utf-8'))}</pre>" if fp.exists() else ""
     commits = ", ".join(f"{k} {v}" for k, v in (res.get("commits") or {}).items())
     meta = " · ".join(x for x in (f"Round {res['round']}" if res.get("round") else "", f"DB dump {res['dump_date']}" if res.get("dump_date") else "",
                                   commits, res.get("run", run.name)) if x)
@@ -493,7 +500,7 @@ def report(run_dir, trace_path=None):
 <title>{esc(res.get('feature', 'QA'))} report</title><style>{CSS}</style></head><body>
 <h1>{esc(res.get('feature', 'QA run'))}</h1><div class=meta>{esc(meta)}</div>{readiness}<div class=tiles>{tiles}</div>{cov}
 <h2>Cases</h2><input id=q placeholder="Filter id / status / text"><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
-<tbody>{''.join(rows)}</tbody></table></div><h2>Details</h2>{''.join(details)}
+<tbody>{''.join(rows)}</tbody></table></div>{plan}<h2>Details</h2>{''.join(details)}
 <script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows){{const d=document.getElementById(r.dataset.case);const hit=(r.textContent+' '+(d?.textContent||'')).toLowerCase().includes(v);r.hidden=!hit;if(d)d.hidden=!hit}}}}
 // only the case in focus (clicked id / summary, or the URL hash) gets the border
 const focusCase=d=>{{for(const x of document.querySelectorAll('details[id].focus'))x.classList.remove('focus');d&&d.classList.add('focus')}};

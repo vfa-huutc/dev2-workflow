@@ -23,6 +23,7 @@ def main():
             res("passed", [("EXP: Error screen", False), ("EXP: Log CO-990", False)],
                 [{"name": "screenshot", "path": str(shot), "contentType": "image/png"},
                  {"name": "native-calls", "body": body, "contentType": "application/json"},
+                 {"name": "users-table", "path": str(shot), "contentType": "image/png"},
                  {"name": "output s3://qa-hulft/develop/依頼/#46B1051-20261120.txt", "body": base64.b64encode(b"a,b").decode(), "contentType": "text/plain"}])]}]},
         {"title": "TC-buy-0002 assert missing", "tests": [{"status": "expected", "annotations": [], "results": [
             res("passed", [("EXP: Error screen", False)])]}]},
@@ -48,7 +49,7 @@ def main():
 
     assert got["TC-buy-0001"]["status"] == "Pending" and got["TC-buy-0001"]["execution_status"] == "OK"
     files = {e["file"] for e in got["TC-buy-0001"]["evidence"]}
-    assert files == {"screenshot.png", "native-calls.json", "output_s3_qa-hulft_develop_依頼_46B1051-20261120.txt"}, files
+    assert files == {"screenshot.png", "native-calls.json", "users-table.png", "output_s3_qa-hulft_develop_依頼_46B1051-20261120.txt"}, files
     assert (run / "report/evidence/TC-buy-0001/native-calls.json").read_text() == '["connectSecApp://x"]'
     assert got["TC-buy-0002"]["status"] == "Not test" and "Log CO-990" in got["TC-buy-0002"]["reason"]
     assert got["TC-buy-0003"]["status"] == "NG" and got["TC-buy-0003"]["note"] == "NG: Error screen — Expected: 1 / Received: 0", got["TC-buy-0003"]["note"]
@@ -77,12 +78,26 @@ def main():
     assert by["TC-buy-0003"]["status"] == "Pending" and by["TC-buy-0003"]["execution_status"] == "OK", by["TC-buy-0003"]
     assert by["TC-buy-0004"]["status"] == "Pending" and by["TC-buy-0004"]["execution_status"] == "Flaky"
     (run / "pw-report-rerun1.json").unlink()
+    (run / "report/evidence/TC-buy-0001/stale.png").write_bytes(b"old")   # left over from an earlier collect
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run, d / "cases.json")
+    assert not (run / "report/evidence/TC-buy-0001/stale.png").exists() and not list((run / "report/evidence/TC-buy-0001").glob("*-1.*"))
+    # an item whose cases are all assumption cases is listed as assumption-only even without the trace flag
+    cs = json.loads((d / "cases.json").read_text()); cs["cases"][1]["assumption"] = True; (d / "cases2.json").write_text(json.dumps(cs))
+    (d / "tr.json").write_text(json.dumps({"items": [{"id": "S-01-01", "title": "x", "tc": ["TC-buy-0002"]}]}))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run, d / "cases2.json"); run_results.report(run, d / "tr.json")
+    assert "Covered only by assumption-based cases (1)" in (run / "report/index.html").read_text()
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.collect(run, d / "cases.json")
     page = (run / "report/index.html").read_text()
     assert "TC-buy-0004" in page and "evidence/TC-buy-0001/screenshot.png" in page
     assert "<img class=thumb loading=lazy src='evidence/TC-buy-0001/screenshot.png'" in page  # screen visible in the table
     assert "<details id='TC-buy-0003' open>" in page                                        # NG opens by default
+    (run / "fix-plan.md").write_text("| TC-buy-0003 | NG | test script | wait for the toast | QA |\n")
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.report(run)
+    assert "Fix plan (next round)" in (run / "report/index.html").read_text() and "wait for the toast" in (run / "report/index.html").read_text()
     assert "evidence/TC-buy-0001/output_s3_qa-hulft_develop_%E4%BE%9D%E9%A0%BC_46B1051-20261120.txt" in page
     assert "<pre>a,b</pre>" in page and "connectSecApp://x" in page  # text/json evidence is inline, not a download
     import re as _re

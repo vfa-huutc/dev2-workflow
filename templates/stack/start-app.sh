@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start one app of the project against the local stack.  qa/start-app.sh <name>   (name = key in config.start_apps)
 # config.start_apps.<name> = {"repo": "/abs/repo", "env": "qa/<app>.local.env", "cmd": "./node_modules/.bin/nest start",
-#   "health": "http://localhost:3010/…", "restore": ["src/app/graphql/graphql.schema.ts"], "clock": true}
+#   "port": 3010, "health": "http://localhost:3010/…", "restore": ["src/app/graphql/graphql.schema.ts"], "clock": true, "node": "24"}
 # Logs to qa/run-<name>.log. Files the app regenerates on boot ("restore") are put back once it is up, so the repo stays clean.
 set -euo pipefail
 WS="$(cd "$(dirname "$0")/.." && pwd)"; NAME=${1:?app name}
@@ -15,6 +15,13 @@ use_node() {
 }
 use_node "$(get node)"
 REPO="$(get repo)"; ENVF="$WS/$(get env)"; CMD="$(get cmd)"; HEALTH="$(get health)"; RESTORE="$(get restore)"; CLOCK="$(get clock)"
+PORT="$(get port)"
+# Fail fast on a taken port (bind test: lsof misses ports held by launchd) instead of a silent half-start.
+if [[ -n "$PORT" ]] && ! python3 -c "import socket,sys;socket.socket().bind(('127.0.0.1',int(sys.argv[1])))" "$PORT" 2>/dev/null; then
+  free=$(python3 -c "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])")
+  echo "port $PORT for '$NAME' is already in use — set start_apps.$NAME.port (and the app's env) to a free one, e.g. $free" >&2
+  exit 1
+fi
 dirty_before=""
 for f in $RESTORE; do dirty_before+="$(git -C "$REPO" status --porcelain -- "$f")"; done
 (

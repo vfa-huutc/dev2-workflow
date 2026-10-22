@@ -20,7 +20,7 @@ Call `resume` and follow its `next_action`:
 | `ingest_spec` | spec-analyze; retain selected source/version/dump refs in the spec input |
 | `ingest_changed_spec_sources` | copied source bytes changed; review and re-ingest the current spec before any approval/run |
 | `review_analysis` | show analysis and exact baseline; record human `analysis` approval with `--revision` |
-| `generate_cases` | qa-questions if needed, then testcase-gen; zero questions proceeds automatically |
+| `generate_cases` | qa-questions if needed, then testcase-gen; zero questions proceeds automatically; a team that already has test cases → testcase-gen "Existing test cases" (import), then finalize and audit |
 | `reconcile_or_finalize` | apply changes or record justified `keep` decisions against the changed input revision; finalize |
 | `reconfigure_selection` | replace obsolete smoke IDs through `configure-selection` with actor/reason/current revision; finalize and reapprove |
 | `answer_questions_or_approve_assumptions` | wait for missing answers or explicit revision-bound assumptions approval |

@@ -12,7 +12,15 @@ dump it and read its example sheets so the wording matches:
 
 Inputs: current spec snapshot, `analysis.md`, `qa.json` (answers + open questions), optional project profile/common-case
 checklist (otherwise the plugin's generic checklist), finalized trace if available, existing `cases.json`
-(if any), any `spec-diff-*.md` not yet applied.
+(if any), any `spec-diff-*.md` not yet applied. `qa.json` missing → generate without it (open points become assumption cases).
+
+**Existing test cases instead of generating** (a hand-written sheet from the team or client): import them —
+`python3 -B PLUGIN/scripts/tc_xlsx.py import "<their.xlsx>" qa/<feature>/Testcase_<feature>.xlsx --sheet "<sheet>" --feature <feature> [--layout qa/testcase-layout.json] > qa/<feature>/cases.json`
+(the VFA layout is the default; another layout → `qa/testcase-layout.json` as in setup). The original file is never
+touched; results go into the working copy. Then set `kind` on every case, `trace` to spec items when a spec exists,
+mark cases you cannot automate, ingest and finalize through the engine, and run coverage as information (an imported set
+may not cover every kind — list the gaps for the dev rather than inventing cases). The engine still requires the
+independent audit approval before any run is recorded.
 
 1. **Coverage rules (mandatory — `tc_xlsx.py coverage` enforces them).** For every spec item write:
    - **happy** — the normal successful flow(s); one per distinct successful outcome.

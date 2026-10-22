@@ -17,9 +17,10 @@ may supply its output; the engine itself does not dispatch it. Sections 1–5 ar
 only after the relevant local resources/actions are authorized and available. Missing capabilities block runtime only.
 For an attached runner, use its agreed reset/start contract rather than resetting unrelated services.
 Record `git status --short` of every repo in `config.repos` before starting; check it is unchanged at the end (step 7).
-Use finalized cases from the engine, with an exact selected-case subset for collection. `RUN` is a unique folder under
-`TASK/runs/` so record-run can validate its local evidence. Keep previous runs and their evidence immutable. One plan per
-run: never reuse a `selection_id` or a run folder for another execution; plan again for a rerun.
+Use finalized cases from the engine, with an exact selected-case subset for collection; an imported team sheet
+(testcase-gen "Existing test cases") goes through the same ingest/finalize/audit gates before a run is recorded. `RUN` is a
+unique folder under `TASK/runs/` so record-run can validate its local evidence. Keep previous runs and their evidence
+immutable. One plan per run: never reuse a `selection_id` or a run folder for another execution; plan again for a rerun.
 
 ## 1. Checkpoint 3 — fresh local DB (every run)
 Stop the project's running apps first (a DB recreated under a running app breaks its connection pool); step 2 starts them.
@@ -48,6 +49,9 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
   expectation line = `tc('<nnnn>').expected[i]` — never type ids or Expected text by hand (the collector marks any test
   whose title differs from its case as `Not test`).
 - Every `expected` line wrapped in `expectation('<exact line>', async () => { …assertions… })` (helpers/expect.ts).
+  Inside it, after the assertions of a visible result, `shot(page, '<what>', <locator>)` the element that shows it (the
+  asserted rows, message, column) so the verifier can confirm it — a final page screenshot alone often does not show
+  rows below the fold or a cut-off column, and those OKs come back Pending.
   A line you cannot check automatically → `notTest('<why>')` for the whole case. Never write an expectation with no assertion.
 - Selectors/routes: read the FE router and the screen's source files; prefer `getByRole`/`getByText` with the spec's text.
   No confident locator → `notTest('locator not found: …')`, never a guess. Scope role locators to the screen:
@@ -76,13 +80,17 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
 Run the authorized local runner for **exactly** the plan's selected IDs. For the legacy Playwright integration, use
 `cd <tests.repo>/tests/e2e-playwright && RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test --grep "<escaped exact selected-ID pattern>"`
 (retries=1 → flaky detection). Do not execute deferred cases silently or collect them as if they ran.
-If a test fails because **the script** is wrong (bad locator, missing wait, wrong seed), fix the script and re-run only
-those tests as a new pass: `PW_PASS=-rerun1 RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test -g "<TC id>"`
-(next pass `-rerun2` …). Each pass keeps its own report and evidence; `collect` merges them, newest result per TC wins.
+**One pass, results as they are.** A failing case is a result of the run — do not loop fix → re-run inside it. Every
+non-OK case goes into the fix plan (step 7b) and is fixed in the next round. Only exception: a **broken environment**
+(app not up, login impossible, every test failing the same way) is not a result — fix the environment and run again
+before anything is collected.
 Per-test state outside the DB (rate-limit counters, caches, queues) → reset it in the spec's `beforeEach` with the
 command `qa/profile.md` lists under "Reset hooks".
-You may change locators, waits and seed data; you may **never** change an expectation's text or weaken its assertion to make
-it pass. List every script fix in `$RUN/notes.md`. A real app/spec mismatch stays NG.
+Next round, after fixing scripts from the fix plan, plan again and re-run only those cases in a **new** run folder (a
+recorded folder is immutable once a newer selection exists). `PW_PASS=-rerun1 … playwright test -g "<TC id>"` passes in
+the same folder are allowed only before that folder is recorded (each pass keeps its own evidence; `collect` merges
+them, newest result per TC wins). Script fixes may change locators, waits and seed data — **never** an expectation's text or
+the strength of its assertion. List them in `$RUN/notes.md`. A real app/spec mismatch stays NG.
 
 ## 6. Collect
 - Write `$RUN/meta.json`: include `feature`, `round`, `dump_date`, authorized tested commit IDs, and the plan's exact
@@ -102,13 +110,22 @@ Verify cases selected by `execution_status: OK|Flaky`; collect deliberately leav
 verification. The verifier JSON must use `schema_version:2`, matching `run_id`/`run_revision`, and per case matching
 `id`/`case_revision`/`result_revision` plus `verdict` and `reason`. Never reuse an old verdict after a rerun or evidence
 change. A strict engine gate is not proof that host subagent dispatch has been tested.
-Fix every "evidence not captured" gap in the specs (attach what was missing) and re-run before reporting.
+One verifier pass per run: its Pending cases stay Pending in this report (never OK without evidence); the missing
+evidence goes into the fix plan (step 7b).
 Then `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK record-run $RUN` and `resume`.
 Late verdicts and metadata edits keep the execution's original order and cannot supersede a newer failure.
 If resume returns `reconcile_run`, inspect its `run_sync` paths/reasons: repair changed evidence or collect/verify the
 current execution, then record that directory again. Manual OK cannot bypass this gate. A stale baseline/selection
 requires a new current plan/run. After patch approval, verify the entire bound primary/downstream/smoke scope.
 Budget exhaustion remains incomplete; NG/Pending/Not test go to triage or explicit manual evidence intake, not automatic OK.
+
+## 7b. Fix plan for the next round → `$RUN/fix-plan.md`
+One row per case that is not OK: `| TC id | status | cause | what to fix | who |`, cause one of
+`app / spec mismatch` (real finding → report to dev / client), `test script` (locator, wait, seed, wrong assertion →
+QA fixes the spec), `evidence gap` (verifier Pending → attach `shot()` / snapshot), `environment` (stub, data, service
+missing), `question` (needs a Q&A answer → add to qa.json), `not automatable` (Not test: why, and how a manual check is
+done). Start each next round by applying the `test script` / `evidence gap` rows, then plan and re-run those cases.
+The report shows this file in its own section, so reviewers see what is already planned.
 
 Stop the app processes you started. Compare `git status --short` of every repo with the start: the only allowed difference
 is under `tests/e2e-playwright/`. Anything else → report it and restore only files the app regenerated (never the dev's own changes).
@@ -120,16 +137,19 @@ Expected column and commit them on their branch (do not commit unless the dev as
 - Serve it **locally only** in the background (videos/traces need http, not file://):
   `python3 -m http.server <port> --bind 127.0.0.1 --directory $RUN/report` — pick a free port (e.g. 8780+), keep it running.
 - Open `http://127.0.0.1:<port>/` for the dev (the app's browser pane if available) and print the link.
-- Ask the dev to review NG/Pending/Not test/Flaky and sample evidence. Follow engine `resume`: resolve issues/retest or
-  complete manual evidence as `local-workflow.md` defines. No app/source patch is applied by the engine.
+- **Stop here.** Ask the dev to review the report and the fix plan (NG / Pending / Not test / Flaky reasons and causes,
+  evidence of a few OK cases). Follow engine `resume`: resolve issues/retest or complete manual evidence as
+  `local-workflow.md` defines. No app/source patch is applied by the engine.
+- A report with NG / Pending may still be published on the dev's request through `/dev2-workflow:report-deploy`
+  (Cloudflare, VFA account, behind Access) — the fix plan says what happens next. Never deploy from this skill, and
+  publication never substitutes for engine completion.
 - When `next_action` is `close_local`, obtain review and call
   `python3 -B PLUGIN/scripts/workflow_cli.py --workspace TASK close --actor <human>`.
   Close writes local completion HTML/summary and an Excel result export independently of publication. Show writeback
   skips/stale history and distinguish documents-only `analyze/cases` completion from verified test execution.
-  Publication is a separate user-requested action, never an automatic next step.
 
 Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
-local report `report/index.html` + preview URL, generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
+local report `report/index.html` + preview URL, `fix-plan.md`, generated spec files in the repo (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
 
 Return TASK, current baseline, engine next action and local completion paths if complete. A legacy status.json may
 mirror the preview URL but never authorizes approval, result freshness or closure.

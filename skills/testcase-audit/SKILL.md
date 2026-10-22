@@ -8,7 +8,8 @@ description: Independently audit generated test cases against the original spec 
 Read `PLUGIN/docs/conventions.md` first.
 Use explicit TASK, current baseline revision and finalized artifact paths from engine `resume`.
 If cases are not finalized, ingest/finalize first. Resolve the original spec/dump/source paths from the current
-`task.json.inputs.spec` snapshot; never hardcode `spec/dump/sheets/` after a spec update.
+`task.json.inputs.spec` snapshot; never hardcode `spec/dump/sheets/` after a spec update. An imported set with no spec:
+audit against the screens and code the dev names, and say so in `audit.md`.
 
 1. **Mandatory separate agent** (conventions: independent reviews) — never audit inline in this session.
    Dispatch the **testcase-auditor** agent (fresh context) (this plugin's `agents/testcase-auditor.md`) with: the current picked spec sheet

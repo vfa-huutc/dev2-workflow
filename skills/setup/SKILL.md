@@ -27,6 +27,16 @@ Re-running shows a diff before any overwrite; existing authorization governs the
 Record `git status --short` of every repo involved now; it must be the same at the end of setup.
 
 ## 1. Inspect (read-only, report findings before asking anything)
+Start with **one** command over every repo involved — it answers most of the list below in seconds:
+`python3 -B PLUGIN/scripts/detect.py <repo> [<repo> …] --json WS/qa/detect.json`
+(stack and commands, Node version sources, DB driver / ORM, AWS clients, env key names grouped by what make_env will do,
+CORS/origin keys, ports with a bind test, compose services, build tsconfig include, lint/test runners, CI steps,
+existing e2e). Then read only what it cannot tell: the auth/entry code, device guards, and the feature's own files.
+A port it reports `BUSY` or `privileged` must be changed in the overrides before anything starts.
+Its **Gaps** list is what it could not settle: work through **every** line (read the code it points at) and record
+the outcome in the confirmation table — an env key read in code but in no env file goes into the overrides with a local
+or dead value (else the code's default, maybe a real URL, is used); a hard-coded host is either never reached by the
+feature or gets a local stub; "always by hand" items are never skipped. Unchecked gaps = setup is not done.
 Look across the current repo and sibling repos the dev names (FE/BE often live in separate repos):
 - **Stack**: `package.json` / `composer.json` / `go.mod` / `pom.xml`…; FE framework, dev command and port (vite/next/nuxt config), BE start command and port.
 - **DB**: driver deps (`mssql`, `mysql2`, `pg`, `prisma`, `typeorm`, `sequelize`), ORM/DB config, `docker-compose*.yml` DB services, migrations/seed folders.
@@ -77,15 +87,20 @@ still apply; do not suggest a blanket exemption merely because this plugin gener
     (`docker-compose.yml`, `mssql.conf`, `stack-certs.sh`, `stack.env.example` → `<WS parent>/_stack/`, skip if it
     exists; fill `stack.env` (chmod 600), run `stack-certs.sh`; each project uses its own databases on it). Every other
     engine (Postgres, MySQL, Redis…) gets the project's own compose project `qa-<project-slug>` in
-    `WS/qa/docker-compose.db.yml` (ports bound to 127.0.0.1, free ports chosen so nothing clashes). Never reuse a
+    `WS/qa/docker-compose.db.yml` (ports bound to 127.0.0.1, free ports chosen so nothing clashes — check a port with a
+    bind test, `python3 -c "import socket;socket.socket().bind(('127.0.0.1',PORT))"`; `lsof` misses ports held by launchd). Never reuse a
     container the dev runs for development (e.g. their own `*-dev` DB).
 - Local app configuration: obtain variable names only from approved example/schema files or redacted user input;
   never search/read real secret files or dump environment values. The user supplies isolated runtime values.
+  Apps that keep endpoints in config files (.NET `appsettings*.json`, Spring `application*.yml|properties`) also pass
+  those files to `make_env.py --config`: their keys are neutralised through the env vars that override them (key names
+  only, never values), and every DB connection key it warns about goes into the overrides.
   Point DBs/storage/mail at the local stack,
   disable notifications (check how the code treats an empty value — empty may mean "use defaults"), and add
   `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:9` + `NO_PROXY` for local hosts. Quote values with spaces so the file can be `source`d.
-  Neutralising also empties the BE's CORS allow-list (`enableCors({origin: [process.env.*_DOMAIN]})`): override the
-  FE's entry with the local FE origin (e.g. `ROBO_DOMAIN=http://127.0.0.1:5180`), or the UI fails with a generic error.
+  Neutralising also empties the BE's CORS allow-list (e.g. Nest `enableCors({origin: [process.env.*_DOMAIN]})`, an
+  `ALLOWED_ORIGINS` list in Go/Express): override the
+  FE's entry with the local FE origin (e.g. `<FE>_DOMAIN=http://127.0.0.1:<fe port>`), or the UI fails with a generic error.
 - Cloud services the app calls (S3, SES, Secrets Manager, queues…): run them in LocalStack (pinned image) and point the SDK at it
   via `AWS_ENDPOINT_URL*` env (no code change); seed buckets/identities/secrets in a `WS/qa/db/*-init` script.
 - `dev2-workflow.config.json` — start from `PLUGIN/templates/project/dev2-workflow.config.json` (a known profile's own config if it has one):
@@ -106,9 +121,9 @@ still apply; do not suggest a blanket exemption merely because this plugin gener
   `tests/e2e-playwright/` (list test files with the runner, e.g. `./node_modules/.bin/jest --listTests | grep e2e-playwright/` must be empty; lint: `eslint` globs too). If one would, show the
   smallest exclude change and ask; never edit repo config silently.
 - **DB**:
-  - `mssql` / `mysql` / `postgres` (built in): the DB server is the shared stack's (mssql there by default; for mysql /
-    postgres add the service from `PLUGIN/templates/db/<type>/docker-compose.yml` to `_stack/docker-compose.yml`, image tag =
-    the project's DB version), `db.ts` → `<tests.repo>/tests/e2e-playwright/helpers/db.ts`,
+  - `mssql` / `mysql` / `postgres` (built in): the DB container follows "which DB container" above (mssql → shared
+    stack; mysql / postgres → the project's own `WS/qa/docker-compose.db.yml` from `PLUGIN/templates/db/<type>/docker-compose.yml`,
+    image tag = the project's DB version), `db.ts` → `<tests.repo>/tests/e2e-playwright/helpers/db.ts`,
     declare dependencies from `PLUGIN/templates/db/<type>/deps.txt` without installing them; dump source → `db.restore = "builtin:<type>"`.
   - other engines: write the same three things yourself following a built-in one as the pattern — same exported API
     (`query(sql, params)`, `snapshot(label, sql, params)`, `closeDb()`), a compose service for the same engine/version as

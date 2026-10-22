@@ -46,6 +46,6 @@ export default defineConfig({
     timezoneId: b.timezone,
     video: 'on',
     trace: 'on',
-    screenshot: 'on',
+    screenshot: { mode: 'on', fullPage: true }, // long lists / wide tables must be visible to the verifier
   },
 });

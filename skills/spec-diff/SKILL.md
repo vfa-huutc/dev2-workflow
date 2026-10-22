@@ -8,7 +8,8 @@ description: Compare a new spec version against the previous one for a feature, 
 Read `PLUGIN/docs/conventions.md` and an available `qa/profile.md`. Resolve WS/TASK explicitly; source copies stay inside TASK.
 
 Input: feature slug, explicit TASK, new spec file, and which sheet replaces which (e.g. `…_v1.4` → `…_v1.5`; ask if unclear).
-Resolve the old spec and source paths from TASK's current `inputs.spec` snapshot. A new spec may arrive at any stage,
+Resolve the old spec and source paths from TASK's current `inputs.spec` snapshot; no spec snapshot in TASK → this is a
+first analysis: run `/dev2-workflow:spec-analyze` instead. A new spec may arrive at any stage,
 including after approval/run/closure; ingest it before resume and never reuse prior approval by filename or stable TC id.
 
 1. Copy the new file into `qa/<feature>/spec/` with a unique version/file name (keep prior source bytes) and dump it:

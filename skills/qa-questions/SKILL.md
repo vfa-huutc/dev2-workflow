@@ -5,7 +5,8 @@ description: Generate or update the Q&A Excel for the client / PM (in the client
 
 # qa-questions
 
-Read `PLUGIN/docs/conventions.md` first.
+Read `PLUGIN/docs/conventions.md` first. Needs `qa/<feature>/analysis.md` (missing → `/dev2-workflow:spec-analyze`
+first). Mode B (answers came back) needs the returned `QA_<feature>.xlsx` or the client's own workbook.
 Use explicit TASK and the current spec/cases snapshots (`PLUGIN/docs/local-workflow.md`). New answers are ingested at
 any stage, including after audit, run or closure. Do not wait for the old qa-questions status to become active again.
 
