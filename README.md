@@ -1,7 +1,18 @@
 # dev2-workflow
 
-Claude Code plugin: **spec → Q&A → test cases → audit → Playwright run → HTML report on Cloudflare**, reusable for any VFA project.
+Claude Code plugin: **spec → Q&A → test cases → audit → Playwright run with evidence → HTML report on Cloudflare**, reusable
+for any VFA project. Running the automation with screenshots, videos and DB checks is the point; the test cases, the
+Q&A workbook and the independent audit are what make the run honest.
 Design: [docs/design.md](docs/design.md) · Conventions every step follows: [docs/conventions.md](docs/conventions.md).
+
+**Engine tracking (opt-in).** `setup --engine` (config `engine: true`) puts each feature under a deterministic local
+task engine: `qa/<feature>/task.json` records input revisions, approvals, run selections, verdicts, issues and local
+completion, and every gate is bound to an exact baseline revision ([Local workflow](docs/local-workflow.md)). There is
+still one router — `status.py next` — which translates the engine's next action into the same steps. A feature
+without the engine runs on `status.json` as before. Documents-only (`init … --mode documents-only`: analysis, Q&A,
+cases, audit, local exports, no app) is an option of the engine, not the default.
+Plugin scripts run with `uv run`; the first run of one fetches its declared Python dependency (openpyxl) into uv's cache
+— one-time, needs network, nothing lands in the project (offline machine: warm the cache once, then `uv run --offline …`).
 
 ## Install (each dev, once)
 
@@ -44,8 +55,8 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 
 | Command | Step |
 |---|---|
-| `/dev2-workflow:setup` | **once per project**: inspects the repo, asks what code can't tell, generates config, `qa/profile.md`, auth/DB helpers, local DB, checklist |
-| `/dev2-workflow:qa-flow <feature>` | whole flow, stops at checkpoints, resumes from `qa/<feature>/status.json`; add `--code <ticket>` to implement the spec in the app too (spec → cases → audit → code → run → report) |
+| `/dev2-workflow:setup` | **once per project**: inspects the repo, asks what code can't tell, generates config, `qa/profile.md`, auth/DB helpers, local DB, checklist; `--engine` opts into task-engine tracking per feature |
+| `/dev2-workflow:qa-flow <feature>` | whole flow, stops at checkpoints; one router (`status.py next`) — with the engine on it follows `task.json` (exact-revision approvals, verified results, local completion), otherwise `qa/<feature>/status.json`; add `--code <ticket>` to implement the spec in the app too (spec → cases → audit → code → run → report) |
 | `/dev2-workflow:spec-analyze` | spec → `analysis.md`, `trace.json`; asks for screenshots of images/shapes |
 | `/dev2-workflow:qa-questions` | Q&A Excel for client/PM in the client's language(s); re-run to read answers |
 | `/dev2-workflow:testcase-gen` | test cases in the team Excel format (stable `TC-` ids) |
@@ -119,15 +130,17 @@ VFA account id: `68ade6e915535e84a24015c51b90317b`. Never reuse existing Workers
 skills/<step>/        one SKILL.md per command (generic — no project knowledge)
 profiles/<name>/      reusable client patterns: profile.md, helpers/, env.example, common-cases.md, config
 agents/               testcase-auditor, expectation-verifier, code-spec-reviewer, golden-matcher (independent reviewers)
-scripts/              spec_xlsx.py · spec_diff.py · qa_xlsx.py · tc_xlsx.py · run_results.py · status.py · golden_compare.py · restore_{mssql,mysql,postgres}.sh · deploy.sh
-templates/            Testcase_template.xlsx (VFA layout) · playwright/ (generic core) · db/{mssql,mysql,postgres}/ · project/
-tests/                one runnable check per script
+scripts/              workflow_cli.py · workflow.py · contracts.py · result_state.py · task_lifecycle.py (engine) · detect.py · spec_xlsx.py ·
+                      spec_diff.py · qa_xlsx.py · tc_xlsx.py · cases_ts.py · run_results.py · status.py · golden_compare.py ·
+                      restore_{mssql,mysql,postgres}.sh · deploy.sh
+templates/            Testcase_template.xlsx (VFA layout) · playwright/ (generic core) · db/{mssql,mysql,postgres}/ · stack/ (make_env.py, start-app.sh …) · project/
+tests/                test_<script>.py per script plus engine journeys (workflow, lifecycle, results, integrity) and test_deploy.sh
 ```
 
 ## Develop
 
 ```bash
-for t in tests/test_*.py; do uv run -q --with openpyxl python -W ignore "$t"; done; bash tests/test_deploy.sh; node tests/test_report_auth.mjs
+for t in tests/test_*.py; do python3 -B "$t"; done; bash tests/test_deploy.sh; node tests/test_report_auth.mjs
 ```
 
 Plugin regression eval (after changing any skill prompt): `/dev2-workflow:golden-check run` in a project with a frozen golden

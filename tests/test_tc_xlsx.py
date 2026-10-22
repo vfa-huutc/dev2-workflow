@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import openpyxl
 import tc_xlsx
+from contracts import case_revision
 
 
 def run(*argv):
@@ -46,7 +47,8 @@ def main():
     wb = openpyxl.load_workbook(out)
     wb["Testcase_Buy"]["J4"] = "NguyenNT"; wb["Testcase_Buy"]["K4"] = "NG"
     wb.save(out)
-    res = {"cases": [{"id": "TC-buy-0001", "status": "OK"}, {"id": "TC-buy-0002", "status": "Flaky", "note": "retry ok"},
+    res = {"cases": [{"id": "TC-buy-0001", "status": "OK"}, {"id": "TC-buy-0002", "status": "Flaky", "note": "retry ok",
+                     "case_revision": case_revision(cases["cases"][1])},
                      {"id": "TC-nope", "status": "OK"}]}
     (d / "r.json").write_text(json.dumps(res))
     rep = json.loads(run("results", str(d / "r.json"), str(out), "--sheet", "Testcase_Buy", "--round", "1", "--date", "2026-10-20"))
@@ -57,7 +59,7 @@ def main():
     assert ws["J5"].value == "Auto" and ws["K5"].value == "NG" and ws["L5"].value == "[Flaky] retry ok"
 
     # agent may overwrite its own previous Auto result
-    res["cases"] = [{"id": "TC-buy-0002", "status": "OK"}]
+    res["cases"] = [{"id": "TC-buy-0002", "status": "OK", "case_revision": case_revision(cases["cases"][1])}]
     (d / "r.json").write_text(json.dumps(res))
     run("results", str(d / "r.json"), str(out), "--sheet", "Testcase_Buy", "--round", "1")
     assert openpyxl.load_workbook(out)["Testcase_Buy"]["K5"].value == "OK"
@@ -179,6 +181,103 @@ def main():
         tc_xlsx.main(["import", str(d / "phase-work.xlsx"), str(d / "phase-work2.xlsx"), "--sheet", "PHASE", "--feature", "a", "--rows", "4-7"])
     got = {c["id"]: c for c in json.loads(out.getvalue())["cases"]}
     assert got["TC-a-0001"]["obsolete"] and not got["TC-a-0002"]["obsolete"] and not got["TC-a-0003"]["obsolete"], got
+
+    # import seeds the revision metadata, so results for the imported revision are written (not rejected as stale);
+    # write/results keep the team's struck runs: the dropped line must not come back on the next import
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        tc_xlsx.main(["import", str(d / "phase.xlsx"), str(d / "phase-work3.xlsx"), "--sheet", "PHASE", "--feature", "a", "--rows", "4-7"])
+    imported = json.loads(out.getvalue())
+    (d / "phase-cases.json").write_text(json.dumps(imported))
+    (d / "phase-results.json").write_text(json.dumps({"cases": [{"id": "TC-a-0001", "status": "OK", "case_revision": case_revision(imported["cases"][0])}]}))
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        tc_xlsx.results(d / "phase-results.json", d / "phase-work3.xlsx", "PHASE", "1", "2026-10-22", tc_xlsx.DEFAULT_LAYOUT)
+    assert json.loads(out.getvalue())["written"] == 1 and "rejected_revision" not in out.getvalue(), out.getvalue()
+    with contextlib.redirect_stdout(io.StringIO()):
+        tc_xlsx.write(d / "phase-cases.json", d / "phase-work3.xlsx", tc_xlsx.TEMPLATE, tc_xlsx.DEFAULT_LAYOUT, None)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        tc_xlsx.main(["import", str(d / "phase-work3.xlsx"), str(d / "phase-work4.xlsx"), "--sheet", "PHASE", "--feature", "a", "--rows", "4-7"])
+    again = {c["id"]: c for c in json.loads(out.getvalue())["cases"]}
+    assert again["TC-a-0003"]["expected"] == ["kept line"], again["TC-a-0003"]
+    assert {c["id"]: case_revision(c) for c in imported["cases"]} == {k: case_revision(c) for k, c in again.items()}, "round-trip must not drift"
+
+    # the id-less original must not be imported over a working copy that already has ids (every row would be renumbered)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            tc_xlsx.import_sheet(d / "team.xlsx", d / "work.xlsx", "TC", "buy", tc_xlsx.DEFAULT_LAYOUT)
+        raise AssertionError("renumbering import must be refused")
+    except ValueError as e:
+        assert "--renumber" in str(e), e
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        tc_xlsx.import_sheet(d / "team.xlsx", d / "work.xlsx", "TC", "buy", tc_xlsx.DEFAULT_LAYOUT, renumber=True)
+    renumbered = {c["id"]: c for c in json.loads(out.getvalue())["cases"]}
+    assert [k for k, c in renumbered.items() if not c["obsolete"]] == ["TC-buy-0004", "TC-buy-0005", "TC-buy-0006"], renumbered  # old numbers never reused
+    assert all(renumbered[k]["obsolete"] for k in ("TC-buy-0001", "TC-buy-0002", "TC-buy-0003")) and "deleted (not struck)" in err.getvalue()
+
+    # write never lands on a hand-written row below the last id; the OBSOLETE flag never leaks into the trace
+    wk = openpyxl.load_workbook(d / "Testcase_x.xlsx"); ws = wk["Testcase_Buy"]
+    nxt = max(r for r in range(4, ws.max_row + 1) if ws[f"Y{r}"].value) + 1
+    ws[f"D{nxt}"], ws[f"H{nxt}"] = "TEAM ROW", "- team expectation"; wk.save(d / "Testcase_x.xlsx")
+    cases["cases"].append({"id": "TC-buy-0009", "small": "late", "expected": ["x"], "trace": "S-1", "obsolete": True, "kind": "edge"})
+    (d / "c.json").write_text(json.dumps(cases)); run("write", str(d / "c.json"), str(d / "Testcase_x.xlsx"))
+    ws = openpyxl.load_workbook(d / "Testcase_x.xlsx")["Testcase_Buy"]
+    assert ws[f"D{nxt}"].value == "TEAM ROW" and ws[f"Y{nxt + 1}"].value == "TC-buy-0009", (ws[f"D{nxt}"].value, ws[f"Y{nxt + 1}"].value)
+    back = {c["id"]: c for c in json.loads(run("read", str(d / "Testcase_x.xlsx"), "--sheet", "Testcase_Buy"))["cases"]}
+    assert back["TC-buy-0009"]["obsolete"] and back["TC-buy-0009"]["trace"] == "S-1" and back["TC-buy-0009"]["kind"] == "edge", back["TC-buy-0009"]
+    cases["cases"].append({"id": "TC-buy-0010", "small": "kind in trace", "expected": ["x"], "trace": "[boundary] S-1"})
+    (d / "c.json").write_text(json.dumps(cases)); run("write", str(d / "c.json"), str(d / "Testcase_x.xlsx"))
+    ws = openpyxl.load_workbook(d / "Testcase_x.xlsx")["Testcase_Buy"]
+    assert ws[f"AF{nxt + 2}"].value == "[boundary] S-1", ws[f"AF{nxt + 2}"].value  # a kind embedded in the trace survives write
+    assert tc_xlsx.split_trace("OBSOLETE_FLOW S-01-01") == (False, None, "OBSOLETE_FLOW S-01-01")
+    (d / "c2.json").write_text(json.dumps({"sheet": "Testcase_Buy", "cases": list(back.values())}))
+    run("write", str(d / "c2.json"), str(d / "Testcase_x.xlsx"))
+    back2 = {c["id"]: c for c in json.loads(run("read", str(d / "Testcase_x.xlsx"), "--sheet", "Testcase_Buy"))["cases"]}
+    assert case_revision(back2["TC-buy-0009"]) == case_revision(back["TC-buy-0009"]), "obsolete prefix must not accumulate"
+
+    # partly struck rows, --rows starting inside a label block, garbage in the id column, formulas, deleted rows
+    tb = openpyxl.Workbook(); ws = tb.active; ws.title = "T"
+    ws["B4"], ws["D4"], ws["H4"] = "BLOCK", "first", "- a"
+    ws["D5"], ws["H5"] = "title struck", "- alive"; ws["D5"].font = Font(strike=True)
+    ws["D6"], ws["H6"] = "alive title", "- gone"; ws["H6"].font = Font(strike=True)
+    ws["D7"], ws["H7"], ws["Y7"] = "memo id", "- m", "memo"
+    ws["D8"], ws["H8"] = "=D4", "- f"
+    tb.save(d / "t.xlsx")
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        tc_xlsx.main(["import", str(d / "t.xlsx"), str(d / "t-work.xlsx"), "--sheet", "T", "--feature", "t", "--rows", "5-8"])
+    got = {c["id"]: c for c in json.loads(out.getvalue())["cases"]}
+    assert [c["large"] for c in got.values()] == ["BLOCK"] * 4, got  # the label above --rows carries down
+    assert got["TC-t-0001"]["small"] == "" and not got["TC-t-0001"]["obsolete"] and got["TC-t-0002"]["obsolete"], got  # struck Expected = gone
+    assert got["TC-t-0003"]["small"] == "memo id" and "ignored non-id value 'memo'" in err.getvalue(), err.getvalue()
+    assert got["TC-t-0004"]["small"] == "" and "formula =D4" in err.getvalue(), (got["TC-t-0004"], err.getvalue())  # no cached value in a fresh file
+    notes = json.loads(err.getvalue().rsplit("import-notes ", 1)[1])
+    assert notes["partly_struck"] == {"5": ["small"], "6": ["expected"]} and notes["garbage_ids"][0]["row"] == 7, notes
+    wk = openpyxl.load_workbook(d / "t-work.xlsx"); wk["T"].delete_rows(5); wk.save(d / "t-work.xlsx")
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        tc_xlsx.main(["import", str(d / "t-work.xlsx"), str(d / "t-work2.xlsx"), "--sheet", "T", "--feature", "t", "--rows", "5-8"])
+    got = {c["id"]: c for c in json.loads(out.getvalue())["cases"]}
+    assert "TC-t-0001" not in got and "TC-t-0002" in got, got  # the deleted row is gone from the working copy itself...
+    wk = openpyxl.load_workbook(d / "t-work2.xlsx"); wk["T"].delete_rows(5); wk.save(d / "t-work3.xlsx")
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        tc_xlsx.main(["import", str(d / "t-work3.xlsx"), str(d / "t-work2.xlsx"), "--sheet", "T", "--feature", "t", "--rows", "5-8"])
+    got = {c["id"]: c for c in json.loads(out.getvalue())["cases"]}
+    assert got["TC-t-0002"]["obsolete"] and got["TC-t-0002"]["trace"] == "row deleted in the team sheet", got  # ...but never from cases.json
+    assert "deleted (not struck)" in err.getvalue(), err.getvalue()
+    for bad in ("9-5", "40-50", "1-3"):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                tc_xlsx.main(["import", str(d / "t.xlsx"), str(d / "t-bad.xlsx"), "--sheet", "T", "--feature", "t", "--rows", bad])
+            raise AssertionError(bad)
+        except ValueError as e:
+            assert "selects no case rows" in str(e), e
+    # metadata is a sidecar next to the working copy; the workbook itself carries no hidden sheet
+    assert tc_xlsx.META_SHEET not in openpyxl.load_workbook(d / "t-work2.xlsx").sheetnames
+    assert ("case", "T", "TC-t-0002") in tc_xlsx.load_metadata(d / "t-work2.xlsx")
     print("ok")
 
 

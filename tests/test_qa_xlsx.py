@@ -27,7 +27,8 @@ def main():
     with contextlib.redirect_stdout(buf):
         qa_xlsx.read(out)
     got = json.loads(buf.getvalue())["questions"]
-    assert got[0]["answer"] == "はい、その通りです。" and got[0]["status"] == "Answered"  # human cells kept
+    assert got[0]["answer"] == "はい、その通りです。" and got[0]["status"] == "Needs reconfirmation"
+    assert got[0]["artifact_metadata"]["needs_reconfirmation"] is True
     assert got[0]["assumption"] == "A2" and got[0]["impacted_tc"] == "TC-x-0001"
     assert got[1]["no"] == "Q-002" and got[1]["status"] == "Open"
     # English-only client: headers and question cell in English, dict-form question
@@ -37,8 +38,14 @@ def main():
         qa_xlsx.write(d / "q_en.json", out_en, ("en",))
     ws = openpyxl.load_workbook(out_en)["Q&A"]
     assert ws["E1"].value == "Question" and ws["E2"].value == "Is X required?" and ws["F1"].value == "Our assumption"
-    # Mode B: the agent closes a processed answer (Answered → Closed); the answer itself stays
+    # Mode B must not close an answer to an older question revision.
     q["questions"] = [dict(q["questions"][0], status="Closed")]
+    (d / "q.json").write_text(json.dumps(q))
+    with contextlib.redirect_stdout(io.StringIO()):
+        qa_xlsx.write(d / "q.json", out)
+    ws = openpyxl.load_workbook(out)["Q&A"]
+    assert ws["J2"].value == "Needs reconfirmation" and ws["H2"].value == "はい、その通りです。"
+    q["questions"][0]["reconfirmed_revision"] = got[0]["artifact_metadata"]["revision"]
     (d / "q.json").write_text(json.dumps(q))
     with contextlib.redirect_stdout(io.StringIO()):
         qa_xlsx.write(d / "q.json", out)

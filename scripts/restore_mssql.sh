@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fresh-restore a SQL Server .bak (dev dump) into a local docker container.
-#   mssql_restore.sh <container> <bak_path> <db_name>
+#   restore_mssql.sh <container> <bak_path> <db_name>
 # Prints BACKUP_FINISH_DATE=<yyyy-mm-dd hh:mm:ss> — the real age of the dump
 # (the local file time is only the download time). Needs MSSQL_SA_PASSWORD in env.
 set -euo pipefail

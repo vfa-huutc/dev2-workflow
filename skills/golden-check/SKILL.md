@@ -36,7 +36,9 @@ hides rows too, so ask whether they are live cases; if not, strike them in a cop
    `qa/_golden-<case>/match.json`. More than 80 golden cases → one matcher per group of about 60 (row order), all in one
    message, each with its golden ids and output `match-<nn>.json`.
 6. **Score**: `uv run PLUGIN/scripts/golden_compare.py score WS/golden/<case> WS/qa/_golden-<case> WS/qa/_golden-<case>/match*.json --plugin-rev <rev>`
-   (exit 1 = recall or audit catch fell by more than `--max-drop`, default 0.05, against the previous run).
+   (exit 1 = recall or audit catch fell by more than `--max-drop`, default 0.05, against the previous run; recall `null`
+   — every golden case marked `out_of_spec`, nothing measured — is a regression too and never becomes the baseline:
+   re-check the matcher. Two `match-*.json` files judging the same golden id stop the score: regroup the matchers.)
 7. **Report**: the metrics next to the previous run (recall = golden cases the generator covered, of those the frozen
    spec supports; audit catch = misses the auditor asked for; extra = generated cases matching no golden row), then:
    - the misses the audit did not catch (`uncaught_ids`, with their small item): these are the prompt gaps to fix;

@@ -24,7 +24,7 @@ const [width, height] = b.viewport ?? (mobile ? [375, 812] : [1440, 900]);
 // RUN_DIR / SPEC_DIR are set by /dev2-workflow:test-run (RUN_DIR lives in the workspace, never in the repo).
 const runDir = process.env.RUN_DIR ?? join(ws ?? here, 'run-local');
 // PW_PASS=-pass2 for a re-run pass of some tests: its own report + outputs, so the first pass's evidence is kept
-// (run_results.py collect merges every pw-report*.json, newest result per TC wins).
+// (run_results.py collect merges pw-report.json + pw-report-pass<n>.json in pass order; other names are refused).
 const pass = process.env.PW_PASS ?? '';
 
 export default defineConfig({

@@ -16,6 +16,7 @@ Cell and shape text keep strikethrough as ~~text~~ (struck = removed by the clie
 index.json: {"sheets": [{"no", "name", "state", "dims", "cells", "struck", "file",
              "visuals": [{"kind": "image|shape|chart|group|connector", "from": "B12", "to": "H30", "text": "...",
                           "file": "images/04_B12.png" (pictures only)}]}]}
+A chart sheet (a chart alone, no cells) is listed as {"name", "chartsheet": true, "file": null}: ask for a screenshot.
 """
 import argparse, json, posixpath, re, sys, zipfile
 from pathlib import Path
@@ -111,7 +112,12 @@ def main(spec, out_dir):
     book = Book(spec)
     index = []
     row_of = lambda ref: int(re.sub(r"^[A-Z]+", "", ref)) if ref and re.match(r"^[A-Z]+\d+$", ref) else 0
-    for no, ws in enumerate(book.wb.worksheets, 1):
+    for no, name in enumerate(book.wb.sheetnames, 1):  # sheetnames, not worksheets: chart sheets keep their number
+        ws = book.wb[name]
+        if book.is_chart(name):
+            index.append({"no": no, "name": name, "chartsheet": True, "state": ws.sheet_state, "dims": None, "cells": 0,
+                          "struck": 0, "file": None, "visuals": vis.get(name, []), "uncalculated_formulas": []})
+            continue
         rows, shapes, _ = book.sheet(ws.title)
         entries = [(r.where, 0, f"row {r.where}: {row_summary(r)}") for r in rows if r.cells]
         entries += [(row_of(s.where), 1, f"  shape at {s.where}: {q(s.sig)}") for s in shapes]
@@ -137,7 +143,8 @@ def main(spec, out_dir):
     for s in index:
         v = len([x for x in s["visuals"] if x["kind"] != "legacy-vml"])
         pics = len([x for x in s["visuals"] if x.get("file")])
-        print(f"{s['no']:>3} {s['state']:<7} cells={s['cells']:<5} struck={s['struck']:<3} visuals={v:<3} (pictures extracted {pics}) {s['name']}")
+        note = " (chart sheet — needs screenshot)" if s.get("chartsheet") else ""
+        print(f"{s['no']:>3} {s['state']:<7} cells={s['cells']:<5} struck={s['struck']:<3} visuals={v:<3} (pictures extracted {pics}) {s['name']}{note}")
 
 
 if __name__ == "__main__":

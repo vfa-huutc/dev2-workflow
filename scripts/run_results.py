@@ -7,26 +7,30 @@
   uv run run_results.py report  <run_dir> [--trace trace.json]
   uv run run_results.py verdicts <run_dir> <verdicts.json> [<verdicts-2.json> …]   # expectation-verifier output(s)
 
-collect reads <run_dir>/pw-report*.json (a re-run pass with PW_PASS adds pw-report-<pass>.json; the newest
-result per TC wins, and each case records the report it came from in "pass"), copies evidence to
-<run_dir>/report/evidence/<TC id>/, writes <run_dir>/results.json. Status rules:
-  passed -> OK, failed -> NG, flaky (NG then OK) -> Flaky, skipped -> Not test (reason from notTest()),
-  test title != "<TC id> <small item>" -> Not test (guards against a test carrying the wrong TC id),
-  no test for a case -> Not test, OK but an Expected line has no "EXP: <line>" step -> Not test.
---only limits the run to those cases (a subset run, e.g. the cases a code change affects): the others are left out of
-results.json instead of becoming Not test, and the report's coverage covers only the spec items they trace to.
-The expectation-verifier agent may then set a case to Pending (status + reason) in results.json. verdicts applies
-every file given (a later file wins) and counts a verdict only when its file is newer than the report the case's
-result came from: after a re-run pass, the re-run cases need the pass's own verifier.
-meta.json (optional): {"feature", "round", "dump_date", "commits": {"FE": "...", "BE": "..."}} copied into results.json.
+collect reads <run_dir>/pw-report.json (pass 1) and pw-report-pass<n>.json (PW_PASS=-pass<n>) in pass order — any other
+pw-report*.json name is refused — keeps execution history and writes results.json plus evidence. Successful executions start Pending;
+only a verdict bound to this run, case, execution and evidence revision can produce OK/Flaky.
+Recollecting keeps the verification of every case whose execution and evidence are unchanged; a changed
+case loses it. Each case records the report its current result came from in "pass".
+--only limits collection to those cases (a subset run, e.g. the cases a code change affects): the others are left
+out of results.json instead of becoming Not test, and the report's coverage covers only the spec items they trace to.
+verdicts applies every packet given (split verifiers judge disjoint batches; two packets judging one case differently are
+refused). Every packet must name this run's current run_revision: after a re-run pass only the re-run cases lost their
+verification, so the pass's own packet covers just those.
+meta.json (optional): {"feature", "round", "dump_date", "commits": {"FE": "...", "BE": "..."}} kept under run_metadata
+(and aliased at the top level for older readers); it can never set a result key such as only or verifier.
 """
-import argparse, base64, html, json, re, shutil, subprocess, sys
+import argparse, base64, hashlib, html, json, os, re, shutil, subprocess, sys, uuid
 from urllib.parse import quote
 from pathlib import Path
+from contracts import atomic_write_json, case_revision, content_hash, safe_path, validate_cases
 
 TC_ID = re.compile(r"^(TC-[A-Za-z0-9_-]+?-\d{4})\b")
 STATUS = {"expected": "OK", "unexpected": "NG", "flaky": "Flaky", "skipped": "Not test"}
+SUCCESS = ("OK", "Flaky")
 MAX_BYTES = 25 * 1024 * 1024  # Cloudflare Pages per-file limit
+PASS_NAME = re.compile(r"^pw-report(?:-pass(\d+))?\.json$")  # pass 1 = pw-report.json, re-runs = PW_PASS=-pass<n>
+RESERVED = ("schema_version", "run_id", "run_revision", "run_metadata", "cases", "quarantined", "readiness", "only", "verifier", "integrity_error")
 
 
 def tests(report):
@@ -52,6 +56,7 @@ def strip_ansi(s):
 
 def save_attachments(result, dest, prefix):
     out = []
+    used = set()
     for a in result.get("attachments", []):
         ctype = a.get("contentType", "")
         ext = {"video": ".webm", "trace": ".zip", "screenshot": ".png"}.get(a["name"]) or (
@@ -61,15 +66,20 @@ def save_attachments(result, dest, prefix):
         safe = re.sub(r"[^\w.-]+", "_", a["name"]).strip("_") or "attachment"  # names may hold s3://…/#file paths
         target = dest / f"{prefix}{safe}{ext}"
         i = 1
-        while target.exists():
+        while target.name in used or target.exists():
             target = dest / f"{prefix}{safe}-{i}{ext}"; i += 1
-        if a.get("path") and Path(a["path"]).exists():
-            shutil.copyfile(a["path"], target)
+        used.add(target.name)
+        source = safe_path(a["path"]) if a.get("path") else None
+        if source and source.is_file():
+            shutil.copyfile(source, target)
         elif "body" in a:  # an empty body is evidence too (e.g. a 0-byte output file)
             target.write_bytes(base64.b64decode(a["body"] or ""))
         else:
+            out.append({"name": a["name"], "file": None, "missing": True,
+                        "attempt": prefix.rstrip("-") or "final", "content_type": ctype, "sha256": None})
             continue
-        out.append({"name": a["name"], "file": target.name, "attempt": prefix.rstrip("-") or "final"})
+        out.append({"name": a["name"], "file": target.name, "attempt": prefix.rstrip("-") or "final",
+                    "content_type": ctype, "sha256": file_hash(target)})
     return out
 
 
@@ -87,116 +97,396 @@ def shrink(path):
     return False
 
 
-def collect(run_dir, cases_path, meta_path=None, only=None):
-    run = Path(run_dir)
-    latest = {}  # TC id -> (title, test, report name) from the newest report that ran it
-    for f in sorted(run.glob("pw-report*.json"), key=lambda f: f.stat().st_mtime):
-        for title, t in tests(json.loads(f.read_text())):
-            if m := TC_ID.match(title):
-                latest[m[1]] = (title, t, f.name)
-    all_cases = json.loads(Path(cases_path).read_text())["cases"]
-    cases = {c["id"]: c for c in all_cases if not c.get("obsolete")}
-    if only:
-        # an applied stamp also lists the cases it made obsolete: nothing to run for them
-        obsolete = {c["id"] for c in all_cases if c.get("obsolete")}
-        if set(only) & obsolete:
-            print(f"--only: skipping obsolete {sorted(set(only) & obsolete)}")
-        only = [x for x in only if x not in obsolete]
-        unknown = sorted(set(only) - set(cases))
-        if unknown:
-            sys.exit(f"--only: not in cases.json: {unknown}")
-        cases = {k: v for k, v in cases.items() if k in only}
-        latest = {k: v for k, v in latest.items() if k in only}
-    ev_root = run / "report" / "evidence"
-    shutil.rmtree(ev_root, ignore_errors=True)  # re-collect = fresh copy; stale or duplicated files never survive
-    ev_root.mkdir(parents=True, exist_ok=True)
-    out = {}
-    for tc, (title, t, pw) in latest.items():
-        results = t.get("results", [])
-        final = results[-1] if results else {}
-        status = STATUS.get(t["status"], "NG")
-        dest = ev_root / tc
-        dest.mkdir(exist_ok=True)
-        evidence = []
-        if status == "Flaky" and len(results) > 1:
-            evidence += save_attachments(results[0], dest, "attempt1-")
-        evidence += save_attachments(final, dest, "")
-        for e in evidence:
-            if not shrink(dest / e["file"]):
-                (dest / e["file"]).unlink()
-                e["file"], e["local_only"] = None, True
-        steps = dict(step_titles(final.get("steps")))
-        expected = cases.get(tc, {}).get("expected", [])
-        if isinstance(expected, str):
-            expected = [x.lstrip("- ").strip() for x in expected.split("\n") if x.strip()]
-        exps = [{"text": x, "status": ("fail" if steps[f"EXP: {x}"] else "pass") if f"EXP: {x}" in steps else "not asserted"}
-                for x in expected]
-        reason = ""
-        if status == "Not test":
-            reason = next((a.get("description", "") for a in t.get("annotations", []) if a["type"] == "not-test"), "skipped")
-        missing = [e["text"] for e in exps if e["status"] == "not asserted"]
-        small = str(cases.get(tc, {}).get("small", "")).strip()
-        if small and title.strip() != f"{tc} {small}":  # wrong TC id on a test = its result belongs to another case
-            status, reason = "Not test", f"test title does not match the case (expected '{tc} {small}')"
-        if status == "OK" and missing:
-            status, reason = "Not test", "expectation not asserted: " + " / ".join(missing)
-        err = strip_ansi((final.get("error") or {}).get("message", ""))
-        failed = [e["text"] for e in exps if e["status"] == "fail"]
-        detail = " / ".join(l.strip() for l in err.splitlines() if re.match(r"\s*(Expected|Received)\b", l))[:300]
-        out[tc] = {"id": tc, "title": title, "status": status, "reason": reason, "actual": err[:2000], "pass": pw,
-                   "assumption": bool(cases.get(tc, {}).get("assumption")),
-                   "expectations": exps, "evidence": evidence,
-                   "note": reason or (f"NG: {failed[0]} — {detail}" if failed and detail else f"NG: {failed[0]}" if failed
-                                      else err.splitlines()[0][:200] if err else "")}
-    for tc, c in cases.items():
-        out.setdefault(tc, {"id": tc, "title": c.get("small", ""), "status": "Not test", "reason": "no automated test",
-                            "actual": "", "expectations": [], "evidence": [], "note": "no automated test"})
-    meta = json.loads(Path(meta_path).read_text()) if meta_path else {}
-    order = list(cases) + [k for k in out if k not in cases]
-    res = {**meta, **({"only": sorted(only)} if only else {}), "cases": [out[k] for k in order]}
-    (run / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
-    counts = {}
+def file_hash(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def expected_lines(case):
+    value = case.get("expected", [])
+    return [x.lstrip("- ").strip() for x in value.splitlines() if x.strip()] if isinstance(value, str) else value
+
+
+def execution(case, title, test):
+    """Playwright 'expected' means the outcome was expected, not necessarily a passed assertion."""
+    attempts = test.get("results", [])
+    final = attempts[-1] if attempts else {}
+    status = STATUS.get(test.get("status"), "NG")
+    if status in SUCCESS and final.get("status") != "passed":
+        status = "NG"
+    steps = {}
+    for name, failed in step_titles(final.get("steps")):
+        steps[name] = steps.get(name, False) or failed  # a later duplicate step cannot erase a failure
+    exps = [{"text": x, "status": ("fail" if steps[f"EXP: {x}"] else "pass") if f"EXP: {x}" in steps else "not asserted"}
+            for x in expected_lines(case)]
+    missing = [e["text"] for e in exps if e["status"] == "not asserted"]
+    failed = [e["text"] for e in exps if e["status"] == "fail"]
+    reason = next((a.get("description", "") for a in test.get("annotations", []) if a["type"] == "not-test"), "skipped") if status == "Not test" else ""
+    if failed and status in SUCCESS:
+        status = "NG"
+    if status in SUCCESS and missing:
+        status, reason = "Not test", "expectation not asserted: " + " / ".join(missing)
+    wanted = f"{case['id']} {str(case.get('small', '')).strip()}".strip()
+    if title.strip() != wanted:
+        status, reason = "Not test", f"test title does not match the case (expected '{wanted}')"
+    err = strip_ansi((final.get("error") or {}).get("message", ""))
+    detail = " / ".join(l.strip() for l in err.splitlines() if re.match(r"\s*(Expected|Received)\b", l))[:300]
+    note = reason or (f"NG: {failed[0]} — {detail}" if failed and detail else f"NG: {failed[0]}" if failed
+                      else err.splitlines()[0][:200] if err else "")
+    return {"execution_status": status, "execution_reason": reason, "execution_note": note,
+            "actual": err[:2000], "expectations": exps}
+
+
+def evidence_identity(evidence):
+    # Output filenames and source locations are not evidence identity. Actual bytes are.
+    return [{k: e.get(k) for k in ("name", "attempt", "sha256", "content_type", "missing", "local_only")} for e in evidence]
+
+
+def result_revision(case):
+    keys = ("id", "title", "case_revision", "case_snapshot", "execution_status", "execution_reason", "execution_note", "actual", "expectations")
+    payload = {k: case.get(k) for k in keys}
+    payload["history"] = [{k: v for k, v in h.items() if k not in ("pass", "evidence")} |
+                          {"evidence": evidence_identity(h["evidence"])} for h in case.get("history", [])]
+    payload["evidence"] = evidence_identity(case.get("evidence", []))
+    return content_hash(payload)
+
+
+def run_revision(res):
+    # The subset marker is part of the execution identity: a forged or edited "only" cannot keep the revision.
+    return content_hash({"cases": [{"id": c["id"], "result_revision": c["result_revision"]} for c in res["cases"]],
+                         "quarantined": res.get("quarantined", []), "meta": res.get("run_metadata", {}),
+                         **({"only": res["only"]} if res.get("only") else {})})
+
+
+def validate_run_integrity(res):
+    """Run-level checks: shape, header, ids, subset marker and run revision."""
+    if not isinstance(res, dict) or not isinstance(res.get("cases"), list) or any(not isinstance(c, dict) for c in res["cases"]):
+        raise ValueError("malformed results.json: expected an object whose cases are objects; collect again")
+    if res.get("schema_version") != 2 or not res.get("run_id") or not res.get("run_revision"):
+        raise ValueError("legacy or incomplete results; collect again before verification")
+    ids = [c.get("id") for c in res["cases"]]
+    if any(not isinstance(tc, str) or not TC_ID.fullmatch(tc) for tc in ids):
+        raise ValueError("invalid case ID in results")
+    if len(ids) != len(set(ids)):
+        raise ValueError("duplicate case IDs in results")
+    if "only" in res and (not isinstance(res["only"], list) or len(set(res["only"])) != len(res["only"]) or set(res["only"]) != set(ids)):
+        raise ValueError("subset marker (only) does not name exactly the collected cases; collect again")
+    unbound = [tc for tc, c in zip(ids, res["cases"]) if not isinstance(c.get("result_revision"), str)]
+    if unbound:
+        raise ValueError(f"{', '.join(unbound)}: no result_revision; collect again")
+    if run_revision(res) != res["run_revision"]:
+        raise ValueError("run revision mismatch; collect again")
+
+
+def validate_case_integrity(res, c, root):
+    """One case: snapshot/result revisions, evidence bytes and the verdict binding behind a successful status."""
+    tc = c.get("id")
+    try:
+        if case_revision(c["case_snapshot"]) != c["case_revision"] or result_revision(c) != c["result_revision"]:
+            raise ValueError(f"{tc}: result or case revision mismatch; collect again")
+        evidence = c["evidence"] + [e for h in c.get("history", []) for e in h["evidence"]]
+        execution_status, status = c["execution_status"], c["status"]
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"{tc}: incomplete result ({type(exc).__name__}: {exc}); collect again") from exc
+    for e in evidence:
+        if e.get("missing") or e.get("local_only"):
+            continue  # already unavailable at collection; confirmation checks this separately
+        if e.get("file") and Path(e["file"]).name != e["file"]:
+            raise ValueError(f"{tc}: invalid evidence filename")
+        path = safe_path(root / tc / (e.get("file") or ""))
+        if not e.get("file") or not path.is_file() or file_hash(path) != e.get("sha256"):
+            raise ValueError(f"{tc}: evidence missing or changed; collect again")
+    verification = c.get("verification") if isinstance(c.get("verification"), dict) else {}
+    if status in SUCCESS and not (
+        verification.get("verdict") == "confirmed" and verification.get("run_revision") == res["run_revision"]
+        and verification.get("result_revision") == c["result_revision"] and verification.get("case_revision") == c["case_revision"]
+        and verification.get("run_id") == res["run_id"]
+    ):
+        raise ValueError(f"{tc}: successful result is not verified for this revision")
+    wanted_status = execution_status if verification.get("verdict") == "confirmed" or execution_status not in SUCCESS else "Pending"
+    if status != wanted_status:
+        raise ValueError(f"{tc}: status does not match execution and verification")
+
+
+def validate_result_integrity(res, run_dir):
+    """Fail closed before consuming a saved run or applying a verifier decision."""
+    validate_run_integrity(res)
+    root = safe_path(run_dir) / "report" / "evidence"
     for c in res["cases"]:
-        counts[c["status"]] = counts.get(c["status"], 0) + 1
-    print(json.dumps(counts))
+        validate_case_integrity(res, c, root)
+
+
+def integrity_problems(res, run_dir):
+    """{case index: error}. A run-level error names every case; otherwise only the failing cases (the rest keep their verdict)."""
+    try:
+        validate_run_integrity(res)
+        root = safe_path(run_dir) / "report" / "evidence"
+    except (ValueError, KeyError) as exc:
+        return dict.fromkeys(range(len(res["cases"]) if isinstance(res, dict) and isinstance(res.get("cases"), list) else 0), str(exc))
+    problems = {}
+    for i, c in enumerate(res["cases"]):
+        try:
+            validate_case_integrity(res, c, root)
+        except (ValueError, KeyError) as exc:
+            problems[i] = str(exc)
+    return problems
+
+
+def update_readiness(res):
+    res["readiness"] = {"ready": bool(res["cases"]) and all(c["status"] == "OK" for c in res["cases"]) and not res.get("quarantined"),
+                        "verified": sum(c.get("verification", {}).get("verdict") == "confirmed" for c in res["cases"]),
+                        "pending": sum(c["status"] == "Pending" for c in res["cases"]),
+                        "quarantined": len(res.get("quarantined", []))}
+
+
+def collect(run_dir, cases_path, meta_path=None, only=None):
+    run = safe_path(run_dir)
+    data = json.loads(safe_path(cases_path).read_text())
+    validate_cases(data, require_expected=False)
+    if any(not TC_ID.fullmatch(c["id"]) for c in data["cases"]):
+        raise ValueError("case IDs must use TC-<feature>-<four digits>")
+    # Legacy workbooks may store Expected as bullet text; enforce the same nonempty contract after normalization.
+    validate_cases({**data, "cases": [{**c, "expected": expected_lines(c)} for c in data.get("cases", [])]})
+    cases = {c["id"]: c for c in data["cases"] if not c.get("obsolete")}
+    obsolete = {c["id"] for c in data["cases"] if c.get("obsolete")}
+    excluded = set()
+    if only is not None:
+        # A subset run: cases outside it are ignored, not Not test. An applied stamp may list cases it made obsolete.
+        wanted = list(dict.fromkeys(only))
+        if not wanted:
+            raise ValueError("--only: empty; name at least one case or collect without --only")
+        skipped = sorted(set(wanted) & obsolete)
+        if skipped:
+            print(f"--only: skipping obsolete {skipped}")
+        wanted = [x for x in wanted if x not in obsolete]
+        unknown = sorted(set(wanted) - set(cases))
+        if unknown:
+            raise ValueError(f"--only: not in cases.json: {unknown}")
+        if not wanted:
+            raise ValueError(f"--only: nothing to collect; every case named is obsolete: {skipped}")
+        excluded = set(cases) - set(wanted)
+        cases = {k: v for k, v in cases.items() if k in wanted}
+        only = sorted(wanted)
+    histories, quarantined = {}, []
+    projects = set()
+    reports = []
+    for f in run.glob("pw-report*.json"):  # pass order is the pass number, never the file name or mtime
+        m = PASS_NAME.match(f.name)
+        if not m or (m[1] and int(m[1]) < 2):
+            raise ValueError(f"{f.name}: pass reports are pw-report.json (pass 1) and pw-report-pass<n>.json, n >= 2 (PW_PASS=-pass<n>); rename or remove it")
+        reports.append((int(m[1] or 1), f))
+    for _, f in sorted(reports):
+        seen = set()
+        for title, test in tests(json.loads(f.read_text())):
+            match = TC_ID.match(title)
+            if not match:
+                continue
+            tc = match[1]
+            if tc in seen:
+                raise ValueError(f"duplicate result ID {tc} in {f.name}; multiple projects/duplicate tests are unsupported")
+            seen.add(tc)
+            projects.add(test.get("projectName") or test.get("projectId") or "default")
+            if len(projects) > 1:
+                raise ValueError("multiple Playwright projects are unsupported; collect one configured target per run")
+            if tc in excluded:
+                continue
+            if tc not in cases:
+                quarantined.append({"id": tc, "title": title, "pass": f.name, "reason": "obsolete case" if tc in obsolete else "unknown case"})
+                continue
+            histories.setdefault(tc, []).append((f.name, title, test))
+    previous = json.loads((run / "results.json").read_text()) if (run / "results.json").exists() else {}
+    meta = json.loads(safe_path(meta_path).read_text()) if meta_path else previous.get("run_metadata", {})
+    if not isinstance(meta, dict):
+        raise ValueError("run metadata must be an object")
+    reserved = sorted(set(meta) & set(RESERVED))
+    if reserved:
+        raise ValueError(f"run metadata must not set result keys: {reserved}")
+    pinned = previous.get("run_metadata") if isinstance(previous.get("run_metadata"), dict) else {}
+    for key in ("selection_id", "baseline_revision"):
+        if key in pinned and pinned[key] != meta.get(key):
+            raise ValueError(f"{key} is pinned at the first collection of this run directory; collect another selection in a new run directory")
+    ev_root = run / "report" / "evidence"
+    # The new tree is built beside the old one and swapped in only after every case succeeded: a malformed report never
+    # leaves a partial evidence tree behind a results.json that still says OK.
+    tmp_root, old_root = run / "report" / f"evidence.tmp-{os.getpid()}", run / "report" / f"evidence.old-{os.getpid()}"
+    shutil.rmtree(tmp_root, ignore_errors=True)
+    tmp_root.mkdir(parents=True)
+    out = []
+    try:
+        for tc, case in cases.items():
+            records, history = histories.get(tc, []), []
+            dest = tmp_root / tc
+            dest.mkdir()
+            current = {"execution_status": "Not test", "execution_reason": "no automated test", "execution_note": "no automated test",
+                       "actual": "", "expectations": [{"text": x, "status": "not asserted"} for x in expected_lines(case)]}
+            title, evidence = f"{tc} {str(case.get('small', '')).strip()}".strip(), []
+            for pi, (name, title, test) in enumerate(records):
+                current = execution(case, title, test)
+                all_evidence, attempts = [], []
+                results = test.get("results", [])
+                latest = pi == len(records) - 1
+                for ai, attempt in enumerate(results):
+                    prefix = ("" if latest else f"pass{pi + 1}-") + ("" if ai == len(results) - 1 else f"attempt{ai + 1}-")
+                    try:
+                        copied = save_attachments(attempt, dest, prefix)
+                    except (KeyError, TypeError, ValueError, OSError) as exc:
+                        raise ValueError(f"{tc}: malformed attachment in {name} ({type(exc).__name__}: {exc})") from exc
+                    for e in copied:
+                        if e.get("file") and not shrink(dest / e["file"]):
+                            (dest / e["file"]).unlink()
+                            e["file"], e["local_only"] = None, True
+                        elif e.get("file"):
+                            e["sha256"] = file_hash(dest / e["file"])
+                    all_evidence += copied
+                    attempts.append({"status": attempt.get("status"), "error": attempt.get("error"),
+                                     "errors": attempt.get("errors", []), "steps": list(step_titles(attempt.get("steps")))})
+                history.append({"pass": name, "title": title, "status": current["execution_status"], "reason": current["execution_reason"],
+                                "expected_status": test.get("expectedStatus", "passed"), "project": test.get("projectName") or test.get("projectId") or "default",
+                                "reported_status": test.get("status"), "attempts": attempts, "evidence": all_evidence})
+                evidence = all_evidence
+            c = {"id": tc, "title": title, **current, "status": current["execution_status"],
+                 "reason": current["execution_reason"], "note": current["execution_note"], "evidence": evidence, "history": history,
+                 "assumption": bool(case.get("assumption")), "pass": history[-1]["pass"] if history else None,
+                 "case_snapshot": case, "case_revision": case_revision(case), "verification": {"verdict": "not_checked"}}
+            c["result_revision"] = result_revision(c)
+            if c["execution_status"] in SUCCESS:
+                c.update(status="Pending", reason="verifier: not checked", note="verifier: not checked")
+            out.append(c)
+    except BaseException:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        raise
+    # meta stays under run_metadata; the top-level copy is an alias older readers compare against it (RESERVED keys cannot be forged)
+    res = {**meta, **({"only": only} if only else {}), "schema_version": 2, "run_id": previous.get("run_id") or str(uuid.uuid4()),
+           "run_metadata": meta, "cases": out, "quarantined": quarantined}
+    res["run_revision"] = run_revision(res)
+    old = {c["id"]: c for c in previous.get("cases", [])}
+    carried = 0
+    for c in out:
+        prior = old.get(c["id"], {})
+        v = prior.get("verification", {})
+        # A verdict binds the case's exact execution and evidence identity, so an unchanged case keeps it across passes.
+        if (c["execution_status"] in SUCCESS and prior.get("execution_status") == c["execution_status"]
+                and v.get("run_id") == res["run_id"] and v.get("case_revision") == c["case_revision"]
+                and v.get("result_revision") == c["result_revision"]):
+            c["verification"] = {**v, "run_revision": res["run_revision"]}
+            for key in ("verified", "status", "reason", "note"):
+                if key in prior:
+                    c[key] = prior[key]
+            carried += 1
+    pv = previous.get("verifier") if isinstance(previous.get("verifier"), dict) else None
+    if carried and pv:
+        same = pv.get("run_revision") == res["run_revision"]  # a bumped revision resets the packet list: those files judged the old one
+        res["verifier"] = {"checked": sum(c.get("verification", {}).get("verdict") in ("confirmed", "unconfirmed") for c in out),
+                           "pending": sum(c["status"] == "Pending" for c in out if c["execution_status"] in SUCCESS),
+                           "files": list(pv.get("files", [])) if same else [], "run_revision": res["run_revision"]}
+        if not same:
+            res["verifier"]["previous"] = {"run_revision": pv.get("run_revision"), "files": list(pv.get("files", []))}
+        elif "previous" in pv:
+            res["verifier"]["previous"] = pv["previous"]
+    update_readiness(res)
+    shutil.rmtree(old_root, ignore_errors=True)
+    if ev_root.exists():
+        ev_root.rename(old_root)
+    tmp_root.rename(ev_root)
+    shutil.rmtree(old_root, ignore_errors=True)  # re-collect = fresh copy; stale or duplicated files never survive
+    atomic_write_json(run / "results.json", res)
+    print(json.dumps({s: sum(c["status"] == s for c in out) for s in ("OK", "NG", "Flaky", "Pending", "Not test")}))
     print(f"results:  {(run / 'results.json').resolve()}")
     print(f"evidence: {ev_root.resolve()}/<TC id>/")
 
 
 def verdicts(run_dir, verdicts_paths):
-    """Apply {"cases":[{"id","verdict","reason"}]} from the expectation-verifier agent(s): unconfirmed OK/Flaky -> Pending.
-    Several files = one per verifier when the cases were split between agents, or one per re-run pass.
-    Deterministic on purpose — the session that ran the tests never edits verdicts by hand."""
-    run = Path(run_dir)
+    """Apply schema-v2 verdict packets only to the exact run, case, execution and evidence reviewed.
+
+    Several packets = one per verifier when the cases were split between agents. The batches are disjoint: a case judged
+    differently by two packets is refused (packets are read in file-mtime order, never argument order, so no file "wins").
+    Every packet must carry this run's current run_revision: after a re-run pass only the re-run cases lost their
+    verification, so the pass's verifier packet names them alone. Cases no packet names keep a verdict already applied
+    for this exact revision."""
+    run = safe_path(run_dir)
     res = json.loads((run / "results.json").read_text())
+    validate_result_integrity(res, run)
     paths = [verdicts_paths] if isinstance(verdicts_paths, (str, Path)) else list(verdicts_paths)
-    paths.sort(key=lambda p: Path(p).stat().st_mtime)  # a later verifier (a re-run pass) wins
-    by_id = {}
+    if not paths:
+        raise ValueError("at least one verdict packet is required")
+    try:
+        paths = sorted(paths, key=lambda p: safe_path(p).stat().st_mtime)
+    except OSError as exc:
+        raise ValueError(f"cannot read verdict packet: {exc}") from exc
+    eligible = {c["id"]: c for c in res["cases"] if c["execution_status"] in SUCCESS}
+    by_id, conflicts, legacy_packets = {}, [], []
     for path in paths:
-        text = Path(path).read_text()
-        data = json.loads(text[text.index("{"): text.rindex("}") + 1])  # tolerate prose around the JSON
-        by_id.update({v["id"]: (v, Path(path).stat().st_mtime) for v in data["cases"]})
-    checked = changed = 0
-    missing = []
-    for c in res["cases"]:
-        if c["status"] not in ("OK", "Flaky"):
-            continue
-        v, at = by_id.get(c["id"], (None, 0))
-        src = run / c["pass"] if c.get("pass") else None
-        if v is None or (src and src.exists() and at < src.stat().st_mtime):  # judged older evidence than this result
-            missing.append(c["id"]); continue
-        checked += 1
+        try:
+            text = safe_path(path).read_text()
+            data = json.loads(text[text.index("{"): text.rindex("}") + 1])
+        except (OSError, ValueError) as exc:  # unreadable, no JSON object, or invalid JSON
+            raise ValueError(f"{path}: not a verdict packet ({exc})") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("cases"), list):
+            raise ValueError(f"{path}: verdict cases must be an array")
+        # A schema-1 packet (legacy flow, before revisions existed) names no run/case revision: it is applied to the
+        # revision current now and marked unbound; the task engine never records an unbound verification.
+        legacy = data.get("schema_version") in (None, 1) and "run_revision" not in data
+        for key in () if legacy else ("schema_version", "run_id", "run_revision"):
+            if data.get(key) != res.get(key):
+                raise ValueError(f"{path}: verdict {key} mismatch; request verification for the current run revision")
+        if legacy:
+            legacy_packets.append(str(Path(path).resolve()))
+        seen = set()
+        for v in data["cases"]:
+            if not isinstance(v, dict) or not isinstance(v.get("id"), str):
+                raise ValueError(f"{path}: every verdict case must be an object with a string id")
+            tc = v["id"]
+            if tc in seen or tc not in eligible:
+                raise ValueError(f"{path}: duplicate, unknown or non-successful verdict case: {tc}")
+            seen.add(tc)
+            c = eligible[tc]
+            if not legacy and any(v.get(key) != c[key] for key in ("case_revision", "result_revision")):
+                raise ValueError(f"{path}: {tc}: stale verdict case/result revision")
+            if v.get("verdict") not in ("confirmed", "unconfirmed") or not isinstance(v.get("reason"), str):
+                raise ValueError(f"{path}: {tc}: invalid verdict or reason")
+            # Only evidence of the final attempt shows the passing execution; a Flaky case's failed attempt does not.
+            final = [e for e in c["evidence"] if e.get("attempt") == "final" and e.get("file")]
+            if v["verdict"] == "confirmed" and (not final or any(not e.get("file") for e in c["evidence"])):
+                raise ValueError(f"{tc}: cannot confirm absent evidence (no final-attempt evidence file in the report)")
+            judged = {"verdict": v["verdict"], "reason": v["reason"], **({"unbound": True, "schema_version": 1} if legacy else {})}
+            if tc in by_id and by_id[tc][1] != judged:
+                conflicts.append(f"{tc}: {by_id[tc][0]} = {by_id[tc][1]['verdict']} / {path} = {judged['verdict']}"
+                                 + ("" if by_id[tc][1]["verdict"] != judged["verdict"] else " (same verdict, different reason)"))
+            by_id.setdefault(tc, (path, judged))
+    if conflicts:
+        raise ValueError("conflicting verdicts for one case in two packets: " + "; ".join(conflicts)
+                         + " — verifier batches must be disjoint; packets are ordered by file mtime, not by argument order")
+    for tc, c in eligible.items():
+        v = by_id.get(tc, (None, None))[1]
+        if v is None:
+            prior = c.get("verification", {})
+            if (prior.get("verdict") in ("confirmed", "unconfirmed") and prior.get("run_id") == res["run_id"]
+                    and prior.get("run_revision") == res["run_revision"] and prior.get("case_revision") == c["case_revision"]
+                    and prior.get("result_revision") == c["result_revision"]):
+                continue  # already judged for this exact execution; this packet does not name it
+            v = {"verdict": "not_checked", "reason": "not checked"}
+        c["verification"] = {**v, "run_id": res["run_id"], "run_revision": res["run_revision"],
+                             "case_revision": c["case_revision"], "result_revision": c["result_revision"]}
         c["verified"] = v["verdict"]
-        if v["verdict"] != "confirmed":
-            c["status"], c["reason"] = "Pending", f"verifier: {v.get('reason', '')}"
-            c["note"] = c["reason"][:300]
-            changed += 1
-    for c in res["cases"]:  # an OK the verifier never looked at is not trusted either
-        if c["id"] in missing:
-            c["status"], c["reason"], c["note"] = "Pending", "verifier: not checked", "verifier: not checked"
-    res["verifier"] = {"checked": checked, "pending": changed + len(missing), "files": [str(Path(x).resolve()) for x in paths]}
-    (run / "results.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
-    print(json.dumps({"checked": checked, "to_pending": changed, "not_checked": missing}))
+        if v["verdict"] == "confirmed":
+            c.update(status=c["execution_status"], reason=c["execution_reason"], note=c["execution_note"])
+        else:
+            reason = f"verifier: {v['reason']}"
+            c.update(status="Pending", reason=reason, note=reason[:300])
+    previous = res.get("verifier") if isinstance(res.get("verifier"), dict) else {}
+    same = previous.get("run_revision") == res["run_revision"]
+    files = list(previous.get("files", [])) if same else []
+    files += [str(Path(p).resolve()) for p in paths if str(Path(p).resolve()) not in files]
+    res["verifier"] = {"checked": sum(c["verification"].get("verdict") in ("confirmed", "unconfirmed") for c in eligible.values()),
+                       "pending": sum(c["status"] == "Pending" for c in eligible.values()), "files": files, "run_revision": res["run_revision"],
+                       **({"unbound": sum(bool(c["verification"].get("unbound")) for c in eligible.values())} if legacy_packets else {}),
+                       **({"previous": previous["previous"]} if same and "previous" in previous else {})}
+    update_readiness(res)
+    atomic_write_json(run / "results.json", res)
+    print(json.dumps(res["verifier"]))
     print(f"results:  {(run / 'results.json').resolve()}")
 
 
@@ -250,7 +540,8 @@ def evidence_html(tc, ev, root=None):
     for e in ev:
         label = f"{e['name']} ({e['attempt']})"
         if not e.get("file"):
-            links.append(f"<span>{esc(label)}: too large, kept locally</span>"); continue
+            detail = "evidence missing" if e.get("missing") else "too large: not in the report evidence, cannot be confirmed from this report"
+            links.append(f"<span>{esc(label)}: {detail}</span>"); continue
         src = f"evidence/{quote(tc)}/{quote(e['file'])}"
         path = root / "evidence" / tc / e["file"] if root else None
         if e["file"].endswith(".webm"):
@@ -278,6 +569,19 @@ def evidence_html(tc, ev, root=None):
 def report(run_dir, trace_path=None):
     run = Path(run_dir)
     res = json.loads((run / "results.json").read_text())
+    if not isinstance(res, dict) or not isinstance(res.get("cases"), list) or any(not isinstance(c, dict) for c in res["cases"]):
+        raise ValueError("malformed results.json: expected an object whose cases are objects; collect again")
+    problems = integrity_problems(res, run)  # only the cases an error names lose their verdict; the rest stay carry-over-able
+    integrity_error = "; ".join(dict.fromkeys(problems.values()))
+    if problems:
+        for i, err in problems.items():
+            c = res["cases"][i]
+            if c.get("execution_status", c.get("status")) in SUCCESS:
+                c.update(status="Pending", reason=f"integrity: {err}", note=f"integrity: {err}",
+                         verified="invalidated", verification={"verdict": "invalidated", "reason": err})
+        res["integrity_error"] = integrity_error
+        update_readiness(res)
+        atomic_write_json(run / "results.json", res)
     cases = res["cases"]
     counts = {k: sum(c["status"] == k for c in cases) for k in ("OK", "NG", "Flaky", "Pending", "Not test")}
     tiles = "".join(f"<div class=tile><span class='s {k.replace(' ', '')}'>{k}</span><b>{v}</b></div>" for k, v in counts.items())
@@ -290,25 +594,33 @@ def report(run_dir, trace_path=None):
         shot = next((f for f in reversed(pngs) if f.startswith("screenshot")), pngs[-1] if pngs else None)  # final screen first
         thumb = (f"<a href='#{esc(c['id'])}'><img class=thumb loading=lazy src='evidence/{quote(c['id'])}/{quote(shot)}' alt=''></a>" if shot else "") + (
             "<span class=vid>▶ video</span>" if any(f.endswith(".webm") for f in files) else "")
-        rows.append(f"<tr><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
+        rows.append(f"<tr data-case='{esc(c['id'])}'><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
                     f"<td class='s {cls}'>{esc(c['status'])}</td><td>{thumb}</td><td title='{esc(c.get('note'))}'>{esc(short(c.get('note')))}</td></tr>")
         exps = "".join(f"<li class='{'OK' if e['status'] == 'pass' else 'NG' if e['status'] == 'fail' else 'Nottest'}'>"
                        f"{esc(e['status'])}: {esc(e['text'])}</li>" for e in c["expectations"])
+        history = ""
+        if c.get("history"):
+            passes = "".join(f"<li>{esc(h['pass'])}: {esc(h['status'])} — "
+                             f"{esc(' → '.join(str(a.get('status', '?')) for a in h['attempts']))}"
+                             f"{evidence_html(c['id'], h['evidence'], run / 'report') if hi < len(c['history']) - 1 else ''}</li>"
+                             for hi, h in enumerate(c["history"]))
+            history = f"<h4>Execution history</h4><ol>{passes}</ol>"
+        verification = c.get("verification", {}).get("verdict", "not checked") + (" (legacy packet, not revision-bound)" if c.get("verification", {}).get("unbound") else "")
         details.append(f"<details id='{esc(c['id'])}'{' open' if c['status'] in ('NG', 'Flaky') else ''}><summary><span class='s {cls}'>{esc(c['status'])}</span> "
                        f"{esc(c['id'])} — {esc(c['title'].removeprefix(c['id']).strip())}</summary><h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
+                       + f"<p>Execution: {esc(c.get('execution_status', 'legacy'))} · Verification: {esc(verification)}</p>"
                        + (f"<h4>Reason</h4><p>{esc(c['reason'])}</p>" if c.get("reason") else "")
                        + (f"<h4>Actual</h4><pre>{esc(c['actual'])}</pre>" if c.get("actual") else "")
-                       + f"<h4>Evidence</h4>{evidence_html(c['id'], c['evidence'], run / 'report')}</details>")
+                       + history + f"<h4>Evidence</h4>{evidence_html(c['id'], c['evidence'], run / 'report')}</details>")
     cov = ""
     if trace_path and Path(trace_path).exists():
         items = json.loads(Path(trace_path).read_text())["items"]
-        if res.get("only"):  # a subset run speaks only for the spec items its cases trace to
-            items = [i for i in items if set(i.get("tc") or []) & set(res["only"])]
+        if res.get("only"):  # a subset run speaks only for the spec items its cases trace to, and only through those cases
+            keep = set(res["only"])
+            items = [{**i, "tc": [t for t in i["tc"] if t in keep]} for i in items if set(i.get("tc") or []) & keep]
         by_id = {c["id"]: c for c in cases}
-        if res.get("only"):  # cases outside the subset are neither unknown nor counted
-            items = [dict(i, tc=[t for t in i.get("tc") or [] if t in res["only"]]) for i in items]
         no_tc = [i for i in items if not i.get("tc")]
-        dangling = [i for i in items if i.get("tc") and any(t not in by_id for t in i["tc"])]
+        dangling = [i for i in items if any(t not in by_id for t in i.get("tc", []))]
         covered = [i for i in items if i.get("tc") and all(t in by_id for t in i["tc"])]
         all_nt = [i for i in items if i.get("tc") and all(by_id.get(t, {}).get("status", "Not test") == "Not test" for t in i["tc"])]
         assumed = [i for i in items if i.get("assumption_only") or (
@@ -322,22 +634,33 @@ def report(run_dir, trace_path=None):
                f"<details><summary>All cases Not test ({len(all_nt)})</summary><ul>{li(all_nt)}</ul></details>")
     fp = run / "fix-plan.md"
     plan = f"<h2>Fix plan</h2><pre>{esc(fp.read_text(encoding='utf-8'))}</pre>" if fp.exists() else ""
-    ver = res.get("verifier") if isinstance(res.get("verifier"), dict) else None  # what the verifier saw, or that it never ran
-    unverified = counts["OK"] + counts["Flaky"]
-    readiness = (f"<p>Verifier: {ver.get('checked', 0)} checked · {ver.get('pending', 0)} pending · {len(ver.get('files', []))} packet(s)</p>" if ver
-                 else f"<p class=NG>No verifier packet applied: {unverified} OK/Flaky result(s) are unverified</p>" if unverified else "")
-    commits = ", ".join(f"{k} {v}" for k, v in (res.get("commits") or {}).items())
-    meta = " · ".join(x for x in (f"Round {res['round']}" if res.get("round") else "", f"DB dump {res['dump_date']}" if res.get("dump_date") else "",
-                                  commits, res.get("run", run.name)) if x)
+    rm = res.get("run_metadata") if isinstance(res.get("run_metadata"), dict) else {}
+    info = {k: rm.get(k, res.get(k)) for k in ("feature", "round", "dump_date", "commits", "run")}  # run_metadata first; top level = legacy alias
+    commits = ", ".join(f"{k} {v}" for k, v in info["commits"].items()) if isinstance(info["commits"], dict) else str(info["commits"] or "")
+    meta = " · ".join(x for x in (f"Round {info['round']}" if info["round"] else "", f"DB dump {info['dump_date']}" if info["dump_date"] else "",
+                                  commits, info["run"] or run.name) if x)
+    ready = res.get("readiness", {})
+    readiness = (f"<p><b>{'All cases verified OK' if ready.get('ready') and not integrity_error else 'Review required'}</b> · "
+                 f"Verified: {ready.get('verified', 0)}/{len(cases)} · Pending: {counts['Pending']} · "
+                 f"Quarantined: {len(res.get('quarantined', []))}</p>"
+                 f"<p class=hint>Run: {esc(res.get('run_id', 'legacy'))} · Revision: {esc(res.get('run_revision', 'unbound'))}</p>")
+    if integrity_error:
+        readiness += f"<p class=NG>Verification invalidated: {esc(integrity_error)}</p>"
+    if res.get("quarantined"):
+        readiness += "<details><summary>Quarantined reports</summary><ul>" + "".join(
+            f"<li>{esc(q['id'])}: {esc(q['reason'])} ({esc(q['pass'])})</li>" for q in res["quarantined"]) + "</ul></details>"
+    notes = run / "notes.md"
+    if notes.is_file():
+        readiness += f"<details><summary>Script fix notes</summary><pre>{esc(notes.read_text())}</pre></details>"
     page = f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>{esc(res.get('feature', 'QA'))} report</title><style>{CSS}</style></head><body>
-<h1>{esc(res.get('feature', 'QA run'))}</h1><div class=meta>{esc(meta)}</div>{readiness}<div class=tiles>{tiles}</div>{cov}
+<title>{esc(info['feature'] or 'QA')} report</title><style>{CSS}</style></head><body>
+<h1>{esc(info['feature'] or 'QA run')}</h1><div class=meta>{esc(meta)}</div>{readiness}<div class=tiles>{tiles}</div>{cov}
 <h2>Cases</h2><input id=q placeholder="Filter id / status / text"><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div>{plan}<h2>Details</h2>{''.join(details)}
-<script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows)r.hidden=!r.textContent.toLowerCase().includes(v)}}
+<script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows){{const d=document.getElementById(r.dataset.case);const hit=(r.textContent+' '+(d?.textContent||'')).toLowerCase().includes(v);r.hidden=!hit;if(d)d.hidden=!hit}}}}
 // only the case in focus (clicked id / summary, or the URL hash) gets the border
 const focusCase=d=>{{for(const x of document.querySelectorAll('details[id].focus'))x.classList.remove('focus');d&&d.classList.add('focus')}};
-const openHash=()=>{{const d=document.getElementById(decodeURIComponent(location.hash.slice(1)));if(d&&d.tagName==='DETAILS'){{d.open=true;focusCase(d);requestAnimationFrame(()=>d.scrollIntoView({{block:'start'}}))}}}};
+const openHash=()=>{{const d=document.getElementById(decodeURIComponent(location.hash.slice(1)));if(d&&d.tagName==='DETAILS'){{q.value='';q.oninput();d.open=true;focusCase(d);requestAnimationFrame(()=>d.scrollIntoView({{block:'start'}}))}}}};
 document.addEventListener('click',e=>{{const a=e.target.closest('a[href^="#"]');if(a){{e.preventDefault();history.pushState(null,'',a.getAttribute('href'));return openHash()}}
 const d=e.target.closest('details[id]');if(d)focusCase(d)}});
 addEventListener('popstate',openHash);openHash()</script>
@@ -355,8 +678,8 @@ def main(argv=None):
     r = sub.add_parser("report"); r.add_argument("run_dir"); r.add_argument("--trace")
     v = sub.add_parser("verdicts"); v.add_argument("run_dir"); v.add_argument("verdicts", nargs="+")
     a = p.parse_args(argv)
-    if a.cmd == "collect":
-        collect(a.run_dir, a.cases, a.meta, [x.strip() for x in a.only.split(",") if x.strip()] if a.only else None)
+    if a.cmd == "collect":  # --only given but blank ("", " , ") is an error in collect, never a silent full run
+        collect(a.run_dir, a.cases, a.meta, [x.strip() for x in a.only.split(",") if x.strip()] if a.only is not None else None)
     elif a.cmd == "report":
         report(a.run_dir, a.trace)
     else:

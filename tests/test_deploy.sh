@@ -6,7 +6,8 @@ cat > "$tmp/wrangler" <<'W'
 #!/usr/bin/env bash
 case "$*" in
   *whoami*) echo "│ VFA DevOps │ 68ade6e915535e84a24015c51b90317b │";;
-  *"project list"*) echo "qa-report-x";;
+  *"project list"*) printf '│ Project Name │ Project Domains       │ Git Provider │ Last Modified │\n│ qa-report-x  │ qa-report-x.pages.dev │ No           │ 1 day ago     │\n';;
+  *"project create"*) touch "$(dirname "$0")/created-$4";;
   *"secret put"*) echo "$*=$(cat)" >> "$FAKE_LOG";;
   *"pages deploy"*) [[ -f functions/_middleware.js ]] || exit 1; echo "Deployment complete! https://abc.qa-report-x.pages.dev";;
 esac
@@ -28,7 +29,7 @@ check() {  # check <anon code> <authed code> <account> <project> <expected exit>
   : > "$FAKE_LOG"
   out=$(FAKE_ANON=$1 FAKE_AUTHED=$2 REPORT_AUTH=${6-'qa:p"w\x'} bash "$tmp/d.sh" "$tmp/rep" "$4" "$3" feat-run1 2>&1); rc=$?
   [[ $rc == "$5" ]] || { echo "FAIL: anon=$1 authed=$2 account=$3 project=$4 → exit $rc, want $5"; fail=1; }
-  [[ "$out" != *'p"w'* && "$out" != *vitalify* ]] || { echo "FAIL: password printed"; fail=1; }
+  [[ "$out" != *'p"w'* && "$out" != *'vitalify:production'* ]] || { echo "FAIL: password printed"; fail=1; }  # "@vitalify.asia" in the login hint is not the password
 }
 secrets() {  # secrets <user> <password> — both set for production and preview by the last check
   local e
@@ -55,4 +56,8 @@ secrets qa 'p"w\x'
 printf 'file:other\n' > "$tmp/home/.dev2-workflow/report-auth/qa-report-x"
 check 401 200 $A qa-report-x 0         # REPORT_AUTH wins over the file
 secrets qa 'p"w\x'
+# the create step runs only when the EXACT name is missing from the (table-formatted) list: "qa" is not "qa-report-x"
+check 401 200 $A qa 1                  # created, then exit 1: the fake deploy URL is not *.qa.pages.dev
+[[ ! -e "$tmp/created-qa-report-x" ]] || { echo "FAIL: existing project qa-report-x was created again"; fail=1; }
+[[ -e "$tmp/created-qa" ]] || { echo "FAIL: project qa was not created (name matched as a prefix of qa-report-x)"; fail=1; }
 [[ $fail == 0 ]] && echo ok; exit $fail

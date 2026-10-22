@@ -133,6 +133,50 @@ def main():
     quiet(status.main, ["set", str(f), "test-run", "local report review", "run=run-20261023-0900"])
     quiet(status.main, ["run", str(run), "reviewed"])
     assert json.loads((f / "status.json").read_text())["waiting_on"] == "local report review"
+
+    # deploy gates: unverified OKs are refused; an engine task publishes only once the engine accepted it;
+    # engine runs live in TASK/runs/ (the feature dir is found by walking up); `next` on a task.json dir says "engine"
+    raw = f / "run-20261024-0900"; raw.mkdir()
+    (raw / "results.json").write_text(json.dumps({"cases": [{"id": "TC-buy-0001", "status": "OK"}]}))
+    try:
+        quiet(status.main, ["run", str(raw), "deployed", "https://raw"]); raise AssertionError("unverified OK deployed")
+    except SystemExit as e:
+        assert "verdicts" in str(e), e
+    from workflow import Workflow
+    task = f.parent / "task-feature"; task.mkdir()
+    Workflow(task).init("task-feature", "documents-only", "cases")
+    nx, why = status.route(status.facts(task))  # one router: the engine's next action in the flow's vocabulary
+    assert (nx, why.startswith("engine: ingest_spec")) == ("spec-analyze", True), (nx, why)
+    quiet(status.main, ["put", str(task), "code=77"])
+    assert nxt(task) == "spec-analyze"  # code mode only matters once the engine reaches plan_run
+    erun = task / "runs" / "r1"; erun.mkdir(parents=True)
+    (erun / "results.json").write_text(json.dumps({"verifier": {}, "cases": [{"id": "TC-buy-0001", "status": "OK"}]}))
+    quiet(status.main, ["set", str(task), "test-run", "local report review", "run=runs/r1"])
+    try:
+        quiet(status.main, ["run", str(erun), "deployed", "https://e"]); raise AssertionError("engine task deployed before completion")
+    except SystemExit as e:
+        assert "engine task is not complete" in str(e), e
+    quiet(status.main, ["run", str(erun), "reviewed"])
+    assert json.loads((task / "status.json").read_text())["waiting_on"] == "reviewed"
+    (task / "qa.json").write_text(json.dumps({"questions": [{"id": "Q-001", "status": "Withdrawn"}, {"id": "Q-002", "status": "Open"}]}))
+    assert status.facts(task)["open_questions"] == ["Q-002"]  # the engine's rule: retired questions are not open
+    # a legacy run without its own status.json never writes a parent folder's status.json
+    other = f.parent / "other"; (other / "feature-x" / "run-20261025-0900").mkdir(parents=True)
+    (other / "status.json").write_text(json.dumps({"step": "test-run", "waiting_on": "local report review", "run": "run-20261025-0900"}))
+    (other / "feature-x" / "run-20261025-0900" / "results.json").write_text(json.dumps({"verifier": {}, "cases": []}))
+    quiet(status.main, ["run", str(other / "feature-x" / "run-20261025-0900"), "reviewed"])
+    assert json.loads((other / "status.json").read_text())["waiting_on"] == "local report review"
+    assert not (other / "feature-x" / "status.json").exists()
+    # the newest run is the one with the latest time in its name, not the latest mtime: copying a workspace (cp -R,
+    # unzip, a sync to another machine) rewrites mtimes, and must not send the flow back to an older run
+    w = Path(tempfile.mkdtemp())
+    old, new = w / "run-20261021-173506", w / "run-20261021-174609"
+    for r in (new, old):  # written newest first, so the older run gets the later mtime
+        r.mkdir(); (r / "results.json").write_text(json.dumps({"cases": []}))
+    os.utime(old / "results.json", (9e9, 9e9))
+    assert max([old, new], key=status.run_time) == new
+    free = w / "nightly"; free.mkdir(); (free / "results.json").write_text("{}")  # no time in the name -> mtime
+    assert status.run_time(free) == (free / "results.json").stat().st_mtime
     print("ok")
 
 

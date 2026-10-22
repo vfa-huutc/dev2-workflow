@@ -19,7 +19,9 @@ For **every** golden case decide:
   spec never mentions, a removed item, or test-data setup rather than a check); else `null`. Use it sparingly — a case
   the spec supports but the generator missed is a miss, not out of spec.
 
-Be strict: when unsure whether two cases check the same outcome, it is not a match.
+Be strict: when unsure whether two cases check the same outcome, it is not a match. `audit` is a quote or `null`, never
+an empty or blank string. When you were given a group of golden ids, judge exactly those: the score rejects an id that
+appears in two match files.
 Output JSON only, one entry per golden case in golden order:
 `{"golden": [{"id": "G-12", "cases": ["TC-x-0003"], "audit": null, "out_of_spec": null, "why": "one line"}]}`.
 Write it to the output path you are given (`cat > <path> <<'EOF'` via Bash), check it parses (`python3 -m json.tool <path>`),

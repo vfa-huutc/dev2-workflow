@@ -26,7 +26,9 @@ hand-off says.
 **Inside qa-flow** (`--code`): the inputs come from the feature instead of `$ARGUMENTS` — the spec workbooks in
 `qa/<feature>/spec/` (the version spec-diff processed, `status.json` `version`, and the one before it; on a first version
 only that spec), the ticket and module hint from `status.json` (`code`, `code_module`), and the feature's
-`qa-answers-*.md`. Start with `uv run PLUGIN/scripts/status.py set qa/<feature> spec-to-code "in progress"`; the hand-off
+`qa-answers-*.md`. Engine task (`TASK/task.json`): the cases are approved only when `resume` has passed
+`independent_audit_and_approval` (next action `plan_run` or later) — check that first; `status.py` only mirrors the
+pointer. Start with `uv run PLUGIN/scripts/status.py set qa/<feature> spec-to-code "in progress"`; the hand-off
 (step 6) ends with `… spec-to-code commit`. Resuming an unfinished run: keep the working-tree changes, make the plan
 again (`<WS>/qa/<feature>/code-plan-<date>.md` if it exists), and count a change already in the tree as implemented once
 you have checked it against the plan. Step 5's subset
@@ -112,8 +114,10 @@ Done when both pass, apart from the noted failures.
 Affected cases = the plan's `S-` ids → their `tc` in `trace.json`, plus the applied stamp of this version's spec-diff or
 Q&A answers (conventions). Run them only when they were updated for this version (applied stamp present; on a first
 version, generated from this spec) and audited
-since: `uv run PLUGIN/scripts/status.py next qa/<feature>` lists nothing in `facts.unapplied` or `facts.audit.partial`,
-and the status is the audit approved or a later step (`test-run`, `done`). An imported set (testcase-gen "Existing test cases") has no stamp: take the cases whose `trace` names the plan's
+since: legacy feature — `uv run PLUGIN/scripts/status.py next qa/<feature>` lists nothing in `facts.unapplied` or
+`facts.audit.partial`, and the status is the audit approved or a later step (`test-run`, `done`); engine task —
+`uv run PLUGIN/scripts/workflow_cli.py --workspace TASK resume` returns `plan_run` or later and no `changes` are pending
+(`status.py next` is not the gate there). An imported set (testcase-gen "Existing test cases") has no stamp: take the cases whose `trace` names the plan's
 `S-` ids, or the ones the dev picks, with the dev's OK. Otherwise list them as not run and suggest
 `/dev2-workflow:qa-flow <feature>`. The code side never edits test cases.
 Run `/dev2-workflow:test-run` as a **subset run** with those ids. Its checkpoints still apply: fresh DB, profile

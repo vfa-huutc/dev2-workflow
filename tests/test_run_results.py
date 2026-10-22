@@ -15,7 +15,7 @@ def res(status, steps=(), attachments=(), error=None):
 
 
 def main():
-    d = Path(tempfile.mkdtemp())
+    d = Path(tempfile.mkdtemp(prefix="dev2-results-")).resolve()
     shot = d / "shot.png"; shot.write_bytes(b"png")
     body = base64.b64encode(b'["connectSecApp://x"]').decode()
     report = {"suites": [{"specs": [], "suites": [{"specs": [
@@ -47,14 +47,14 @@ def main():
         run_results.report(run)
     got = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
 
-    assert got["TC-buy-0001"]["status"] == "OK"
+    assert got["TC-buy-0001"]["status"] == "Pending" and got["TC-buy-0001"]["execution_status"] == "OK"
     files = {e["file"] for e in got["TC-buy-0001"]["evidence"]}
     assert files == {"screenshot.png", "native-calls.json", "users-table.png", "output_s3_qa-hulft_develop_依頼_46B1051-20261120.txt"}, files
     assert (run / "report/evidence/TC-buy-0001/native-calls.json").read_text() == '["connectSecApp://x"]'
     assert got["TC-buy-0002"]["status"] == "Not test" and "Log CO-990" in got["TC-buy-0002"]["reason"]
     assert got["TC-buy-0003"]["status"] == "NG" and got["TC-buy-0003"]["note"] == "NG: Error screen — Expected: 1 / Received: 0", got["TC-buy-0003"]["note"]
     assert got["TC-buy-0003"]["expectations"] == [{"text": "Error screen", "status": "fail"}]
-    assert got["TC-buy-0004"]["status"] == "Flaky"
+    assert got["TC-buy-0004"]["status"] == "Pending" and got["TC-buy-0004"]["execution_status"] == "Flaky"
     assert [e["file"] for e in got["TC-buy-0004"]["evidence"]] == ["attempt1-screenshot.png", "screenshot.png"]
     assert got["TC-buy-0005"]["status"] == "Not test" and got["TC-buy-0005"]["reason"] == "needs real native app"
     assert got["TC-buy-0006"]["reason"] == "no automated test"
@@ -70,13 +70,14 @@ def main():
     import os, time
     rerun = {"suites": [{"specs": [{"title": "TC-buy-0003 ng", "tests": [{"status": "expected", "annotations": [], "results": [
         res("passed", [("EXP: Error screen", False)])]}]}]}]}
-    (run / "pw-report-rerun1.json").write_text(json.dumps(rerun))
-    os.utime(run / "pw-report-rerun1.json", (time.time() + 5, time.time() + 5))
+    (run / "pw-report-pass2.json").write_text(json.dumps(rerun))
+    os.utime(run / "pw-report-pass2.json", (time.time() + 5, time.time() + 5))
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.collect(run, d / "cases.json")
     by = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
-    assert by["TC-buy-0003"]["status"] == "OK" and by["TC-buy-0004"]["status"] == "Flaky", by["TC-buy-0003"]
-    (run / "pw-report-rerun1.json").unlink()
+    assert by["TC-buy-0003"]["status"] == "Pending" and by["TC-buy-0003"]["execution_status"] == "OK", by["TC-buy-0003"]
+    assert by["TC-buy-0004"]["status"] == "Pending" and by["TC-buy-0004"]["execution_status"] == "Flaky"
+    (run / "pw-report-pass2.json").unlink()
     (run / "report/evidence/TC-buy-0001/stale.png").write_bytes(b"old")   # left over from an earlier collect
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.collect(run, d / "cases.json")
@@ -101,57 +102,119 @@ def main():
     assert "<pre>a,b</pre>" in page and "connectSecApp://x" in page  # text/json evidence is inline, not a download
     import re as _re
     assert all(".zip" in a for a in _re.findall(r"<a href='[^']+' download>", page))  # only traces are downloads
-    # verifier verdicts are applied by script: unconfirmed and unchecked OKs become Pending
-    run2 = d / "run-2"; run2.mkdir()
-    (run2 / "results.json").write_text(json.dumps({"cases": [
-        {"id": "A", "status": "OK", "reason": "", "note": ""}, {"id": "B", "status": "OK", "reason": "", "note": ""},
-        {"id": "C", "status": "OK", "reason": "", "note": ""}, {"id": "D", "status": "NG", "reason": "", "note": "x"}]}))
-    (d / "v.json").write_text('here you go:\n{"cases":[{"id":"A","verdict":"confirmed","reason":"row shown"},'
-                              '{"id":"B","verdict":"unconfirmed","reason":"evidence not captured: TBL7"}]}\n2 checked')
+    # Verification must name the exact run/case/result revision. Unconfirmed stays Pending.
+    collected = json.loads((run / "results.json").read_text())
+    flaky = next(c for c in collected["cases"] if c["id"] == "TC-buy-0004")
+    v = {k: collected[k] for k in ("schema_version", "run_id", "run_revision")}
+    v["cases"] = [{**{k: flaky[k] for k in ("id", "case_revision", "result_revision")},
+                   "verdict": "unconfirmed", "reason": "evidence not captured: TBL7"}]
+    (d / "v.json").write_text('here you go:\n' + json.dumps(v) + '\n1 checked')
     with contextlib.redirect_stdout(io.StringIO()):
-        run_results.verdicts(run2, d / "v.json")
-    got = {c["id"]: c for c in json.loads((run2 / "results.json").read_text())["cases"]}
-    assert got["A"]["status"] == "OK" and got["A"]["verified"] == "confirmed"
-    assert got["B"]["status"] == "Pending" and "TBL7" in got["B"]["reason"]
-    assert got["C"]["status"] == "Pending" and got["C"]["reason"] == "verifier: not checked"
-    assert got["D"]["status"] == "NG"
-    # split verifiers: one verdict file per agent, applied together
-    (run2 / "results.json").write_text(json.dumps({"cases": [
-        {"id": "A", "status": "OK", "reason": "", "note": ""}, {"id": "C", "status": "OK", "reason": "", "note": ""}]}))
-    (d / "v2.json").write_text('{"cases":[{"id":"C","verdict":"confirmed","reason":"mail shown"}]}')
+        run_results.verdicts(run, d / "v.json")
+    got = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
+    assert got["TC-buy-0004"]["status"] == "Pending" and "TBL7" in got["TC-buy-0004"]["reason"]
+    assert got["TC-buy-0003"]["status"] == "NG"
+    v["cases"][0].update(verdict="confirmed", reason="screen shows the expected error")
+    (d / "v.json").write_text(json.dumps(v))
     with contextlib.redirect_stdout(io.StringIO()):
-        run_results.main(["verdicts", str(run2), str(d / "v.json"), str(d / "v2.json")])
-    got = json.loads((run2 / "results.json").read_text())
-    assert [c["status"] for c in got["cases"]] == ["OK", "OK"] and len(got["verifier"]["files"]) == 2, got
-    # re-run pass: a verdict older than the report a result came from judged other evidence -> not checked;
-    # the pass's own verifier file (newer) counts, whatever order the files are given in
-    t0 = time.time()
-    (run2 / "pw-report-pass2.json").write_text("{}"); os.utime(run2 / "pw-report-pass2.json", (t0 + 10, t0 + 10))
-    os.utime(d / "v.json", (t0, t0)); os.utime(d / "v2.json", (t0, t0))
-    (run2 / "results.json").write_text(json.dumps({"cases": [
-        {"id": "A", "status": "OK", "pass": "pw-report.json"}, {"id": "C", "status": "OK", "pass": "pw-report-pass2.json"}]}))
+        run_results.verdicts(run, d / "v.json")
+        run_results.collect(run, d / "cases.json")
+    got = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
+    assert got["TC-buy-0004"]["status"] == "Flaky" and got["TC-buy-0004"]["verified"] == "confirmed"
+    # an unchanged case keeps its verdict when another case changes; "pass" names the report a result came from
+    report["suites"][0]["suites"][0]["specs"][0]["title"] = "TC-buy-0001 ok"
+    (run / "pw-report.json").write_text(json.dumps(report))
     with contextlib.redirect_stdout(io.StringIO()):
-        run_results.verdicts(run2, [d / "v.json", d / "v2.json"])
-    got = {c["id"]: c for c in json.loads((run2 / "results.json").read_text())["cases"]}
-    assert got["A"]["status"] == "OK" and got["C"]["reason"] == "verifier: not checked", got
-    (run2 / "results.json").write_text(json.dumps({"cases": [
-        {"id": "A", "status": "OK", "pass": "pw-report.json"}, {"id": "C", "status": "OK", "pass": "pw-report-pass2.json"}]}))
-    (d / "v-pass2.json").write_text('{"cases":[{"id":"C","verdict":"unconfirmed","reason":"toast cut off"}]}')
-    os.utime(d / "v-pass2.json", (t0 + 20, t0 + 20))
+        run_results.collect(run, d / "cases.json")
+    collected = json.loads((run / "results.json").read_text())
+    got = {c["id"]: c for c in collected["cases"]}
+    assert got["TC-buy-0004"]["status"] == "Flaky" and got["TC-buy-0004"]["verified"] == "confirmed", got["TC-buy-0004"]
+    assert got["TC-buy-0001"]["status"] == "Pending" and got["TC-buy-0001"]["pass"] == "pw-report.json"
+    def packet(*ids, verdict="confirmed", reason="checked"):
+        return {**{k: collected[k] for k in ("schema_version", "run_id", "run_revision")},
+                "cases": [{**{k: got[i][k] for k in ("id", "case_revision", "result_revision")}, "verdict": verdict, "reason": reason}
+                          for i in ids]}
+    # split verifiers: one packet per agent, applied together; a later file wins per case
+    (d / "v1.json").write_text(json.dumps(packet("TC-buy-0001")))
+    (d / "v2.json").write_text(json.dumps(packet("TC-buy-0004", verdict="unconfirmed", reason="mail cut off")))
     with contextlib.redirect_stdout(io.StringIO()):
-        run_results.verdicts(run2, [d / "v-pass2.json", d / "v.json", d / "v2.json"])
-    got = {c["id"]: c for c in json.loads((run2 / "results.json").read_text())["cases"]}
-    assert got["A"]["status"] == "OK" and got["C"]["reason"] == "verifier: toast cut off", got
-    # subset run (--only): other cases are left out, not Not test; coverage speaks only for their spec items
+        run_results.main(["verdicts", str(run), str(d / "v1.json"), str(d / "v2.json")])
+    res2 = json.loads((run / "results.json").read_text()); got = {c["id"]: c for c in res2["cases"]}
+    assert got["TC-buy-0001"]["status"] == "OK" and got["TC-buy-0004"]["status"] == "Pending" and "mail cut off" in got["TC-buy-0004"]["reason"]
+    assert {Path(f).name for f in res2["verifier"]["files"]} >= {"v1.json", "v2.json"}, res2["verifier"]  # every packet of this revision is kept
+    # two packets judging one case differently are refused whatever their mtime order; an identical duplicate is fine
+    (d / "v3.json").write_text(json.dumps(packet("TC-buy-0001", verdict="unconfirmed", reason="screen cut off")))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_results.verdicts(run, [d / "v3.json", d / "v1.json"])
+        raise AssertionError("conflicting packets must be refused")
+    except ValueError as e:
+        assert all(x in str(e) for x in ("TC-buy-0001", "v1.json", "v3.json", "mtime")), e
+    assert json.loads((run / "results.json").read_text())["cases"] == res2["cases"]  # nothing of the refused apply landed
+    (d / "v1-copy.json").write_text((d / "v1.json").read_text())
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.verdicts(run, [d / "v1-copy.json", d / "v1.json"])
+    assert {c["id"]: c["status"] for c in json.loads((run / "results.json").read_text())["cases"]}["TC-buy-0001"] == "OK"
+    # a re-run pass changes only the cases it ran: they lose their verdict, the rest keep it; stale packets are refused
+    pass2 = {"suites": [{"specs": [{"title": "TC-buy-0004 flaky", "tests": [{"status": "expected", "annotations": [], "results": [
+        res("passed", [("EXP: Error screen", False)], [{"name": "screenshot", "path": str(shot)}])]}]}]}]}
+    (run / "pw-report-pass2.json").write_text(json.dumps(pass2))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run, d / "cases.json")
+    res3 = json.loads((run / "results.json").read_text()); got = {c["id"]: c for c in res3["cases"]}
+    assert res3["run_revision"] != res2["run_revision"]
+    assert got["TC-buy-0001"]["status"] == "OK" and got["TC-buy-0001"]["verified"] == "confirmed"
+    assert got["TC-buy-0004"]["status"] == "Pending" and got["TC-buy-0004"]["execution_status"] == "OK"
+    assert got["TC-buy-0004"]["pass"] == "pw-report-pass2.json" and "verified" not in got["TC-buy-0004"]  # verdict dropped with the re-run
+    # the packets listed under verifier judged the old revision: they are provenance now, not this revision's files
+    assert res3["verifier"]["files"] == [] and {Path(f).name for f in res3["verifier"]["previous"]["files"]} >= {"v1.json", "v2.json"}, res3["verifier"]
+    # only pw-report.json / pw-report-pass<n>.json are passes: another name cannot sort itself in as the newest result
+    (run / "pw-report-rerun1.json").write_text(json.dumps(rerun))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_results.collect(run, d / "cases.json")
+        raise AssertionError("unknown pass report names must be refused")
+    except ValueError as e:
+        assert "pw-report-rerun1.json" in str(e), e
+    (run / "pw-report-rerun1.json").unlink()
+    assert json.loads((run / "results.json").read_text()) == res3 and not list((run / "report").glob("evidence.*"))  # untouched, no tmp tree
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_results.verdicts(run, [d / "v1.json", d / "v2.json"])  # packets of the previous revision
+        raise AssertionError("stale packets must be refused")
+    except ValueError as e:
+        assert "run_revision" in str(e), e
+    collected = res3
+    (d / "v-pass2.json").write_text(json.dumps(packet("TC-buy-0004")))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.verdicts(run, [d / "v-pass2.json"])
+    res4 = json.loads((run / "results.json").read_text()); got = {c["id"]: c for c in res4["cases"]}
+    assert got["TC-buy-0004"]["status"] == "OK" and got["TC-buy-0001"]["status"] == "OK", got
+    assert [Path(f).name for f in res4["verifier"]["files"]] == ["v-pass2.json"] and "previous" in res4["verifier"], res4["verifier"]
+    # subset run (--only): other cases are ignored, not Not test and not quarantined; coverage speaks only for their items,
+    # and an item shared with a case outside the subset is covered through the subset case, not an unknown reference
     (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-1", "title": "a", "tc": ["TC-buy-0001"]},
-                                                        {"id": "S-2", "title": "b", "tc": ["TC-buy-0006"]}]}))
+                                                        {"id": "S-2", "title": "b", "tc": ["TC-buy-0006"]},
+                                                        {"id": "S-3", "title": "c", "tc": ["TC-buy-0001", "TC-buy-0006"]}]}))
+    sub = d / "run-sub"; sub.mkdir(); (sub / "pw-report.json").write_text(json.dumps(report))
     with contextlib.redirect_stdout(io.StringIO()):
-        run_results.main(["collect", str(run), str(d / "cases.json"), "--only", "TC-buy-0001,TC-buy-0003,TC-buy-0009"])  # 0009 obsolete
-        run_results.report(run, d / "trace.json")
-    sub = json.loads((run / "results.json").read_text())
-    assert [c["id"] for c in sub["cases"]] == ["TC-buy-0001", "TC-buy-0003"] and sub["only"] == ["TC-buy-0001", "TC-buy-0003"]
-    page = (run / "report/index.html").read_text()
-    assert "Spec coverage (subset run: 2 cases)" in page and "1/1 spec items" in page, page[page.find("Spec coverage"):][:200]
+        run_results.main(["collect", str(sub), str(d / "cases.json"), "--only", "TC-buy-0001,TC-buy-0003,TC-buy-0009"])  # 0009 obsolete
+        run_results.report(sub, d / "trace.json")
+    subset = json.loads((sub / "results.json").read_text())
+    assert [c["id"] for c in subset["cases"]] == ["TC-buy-0001", "TC-buy-0003"] and subset["only"] == ["TC-buy-0001", "TC-buy-0003"]
+    assert not subset["quarantined"], subset["quarantined"]
+    page = (sub / "report/index.html").read_text()
+    assert "Spec coverage (subset run: 2 cases)" in page and "2/2 spec items" in page, page[page.find("Spec coverage"):][:200]
+    assert "Unknown case references (0)" in page, page[page.find("Unknown case"):][:80]
+    # a blank --only or one naming only obsolete cases never collects (no silent full run, no empty results)
+    for bad, msg in (("", "empty"), (" , ", "empty"), ("TC-buy-0009", "nothing to collect")):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_results.main(["collect", str(sub), str(d / "cases.json"), "--only", bad])
+            raise AssertionError(f"--only {bad!r} must not collect")
+        except ValueError as e:
+            assert msg in str(e), (bad, e)
+    assert json.loads((sub / "results.json").read_text()) == subset
     print("ok")
 
 
