@@ -85,7 +85,11 @@ deploys as a branch inside it: `https://<feature>-<run>.<project>.pages.dev`. Re
 user and password on every URL of the project — the production URL, every run/preview URL, and every image, video and
 trace. Without the Pages secrets `REPORT_USER` / `REPORT_PASSWORD` it lets nobody in.
 
-**Set the password (once per project, per dev who deploys):** one line `user:password` in a file outside any repo:
+**Default:** with nothing set, `deploy.sh` uses the team default `vitalify:production`. It is shared by every project
+and easy to guess, so it only keeps out people who don't know it; set a project's own password when its reports need
+more than that.
+
+**Override the default (per project, per dev who deploys):** one line `user:password` in a file outside any repo:
 
 ```bash
 mkdir -p ~/.dev2-workflow/report-auth && chmod 700 ~/.dev2-workflow/report-auth
@@ -95,7 +99,7 @@ mkdir -p ~/.dev2-workflow/report-auth && chmod 700 ~/.dev2-workflow/report-auth
 (umask 077; read -rsp 'user:password: ' a && printf '%s\n' "$a" > ~/.dev2-workflow/report-auth/qa-report-robo-batch)
 ```
 
-(or export `REPORT_AUTH=user:password` for one run). `deploy.sh` sets both secrets for production and preview before
+(or export `REPORT_AUTH=user:password` for one run; it wins over the file, the file wins over the default). `deploy.sh` sets both secrets for production and preview before
 each deploy, deploys an empty placeholder to `access-check`, and refuses (exit 3) unless it gets 401 without the
 password and 200 with it; then it checks the report URL the same way. The password is never printed.
 

@@ -28,19 +28,31 @@ check() {  # check <anon code> <authed code> <account> <project> <expected exit>
   : > "$FAKE_LOG"
   out=$(FAKE_ANON=$1 FAKE_AUTHED=$2 REPORT_AUTH=${6-'qa:p"w\x'} bash "$tmp/d.sh" "$tmp/rep" "$4" "$3" feat-run1 2>&1); rc=$?
   [[ $rc == "$5" ]] || { echo "FAIL: anon=$1 authed=$2 account=$3 project=$4 → exit $rc, want $5"; fail=1; }
-  [[ "$out" != *'p"w'* ]] || { echo "FAIL: password printed"; fail=1; }
+  [[ "$out" != *'p"w'* && "$out" != *vitalify* ]] || { echo "FAIL: password printed"; fail=1; }
+}
+secrets() {  # secrets <user> <password> — both set for production and preview by the last check
+  local e
+  for e in production preview; do
+    grep -qxF "pages secret put REPORT_USER --project-name qa-report-x --env $e=$1" "$FAKE_LOG" &&
+    grep -qxF "pages secret put REPORT_PASSWORD --project-name qa-report-x --env $e=$2" "$FAKE_LOG" ||
+      { echo "FAIL: secrets for $e are not $1:<password>"; fail=1; }
+  done
 }
 A=68ade6e915535e84a24015c51b90317b
-check 401 200 $A qa-report-x 0
-grep -c 'secret put REPORT_PASSWORD --project-name qa-report-x --env preview=p"w\\x$' "$FAKE_LOG" | grep -q 1 \
-  && grep -q 'REPORT_USER --project-name qa-report-x --env production=qa$' "$FAKE_LOG" || { echo "FAIL: secrets not set for both envs"; fail=1; }
+check 401 200 $A qa-report-x 0; secrets qa 'p"w\x'
 check 200 200 $A qa-report-x 3         # public
 check 401 401 $A qa-report-x 3         # right password refused
 check 403 200 $A qa-report-x 3         # not our middleware
 check 000 000 $A qa-report-x 3         # unreachable
 check 401 200 000wrong qa-report-x 2
 check 401 200 $A qa-report-run-20261021 1
-check 401 200 $A qa-report-x 1 ""      # no credentials anywhere
+check 401 200 $A qa-report-x 1 "nocolon"  # malformed
+FAKE_WANT='user = "vitalify:production"' check 401 200 $A qa-report-x 0 ""  # nothing set → shared default
+secrets vitalify production
 mkdir -p "$tmp/home/.dev2-workflow/report-auth"; printf 'qa:p"w\\x\n' > "$tmp/home/.dev2-workflow/report-auth/qa-report-x"
-check 401 200 $A qa-report-x 0 ""      # credentials from the file
+check 401 200 $A qa-report-x 0 ""      # the file wins over the default
+secrets qa 'p"w\x'
+printf 'file:other\n' > "$tmp/home/.dev2-workflow/report-auth/qa-report-x"
+check 401 200 $A qa-report-x 0         # REPORT_AUTH wins over the file
+secrets qa 'p"w\x'
 [[ $fail == 0 ]] && echo ok; exit $fail

@@ -4,9 +4,9 @@
 # ONE Pages project per client project (config.cloudflare.pages_project, e.g. qa-report-robo-batch), shared by every
 # feature and run; each run is a preview deployment on branch <feature>-<run> inside it — never a new project per run.
 # Basic Auth = scripts/pages/functions/_middleware.js, uploaded with every deploy. Its credentials are the Pages secrets
-# REPORT_USER / REPORT_PASSWORD, (re)set before each deploy from $REPORT_AUTH or ~/.dev2-workflow/report-auth/<project>
-# (one line "user:password", outside any repo). The password is never printed or put on a command line.
-# Exit codes: 1 usage/deploy error or no credentials, 2 wrong Cloudflare account, 3 Basic Auth check failed.
+# REPORT_USER / REPORT_PASSWORD, (re)set before each deploy from $REPORT_AUTH, else ~/.dev2-workflow/report-auth/<project>
+# (one line "user:password", outside any repo), else the shared default below. Never printed or put on a command line.
+# Exit codes: 1 usage/deploy error or malformed credentials, 2 wrong Cloudflare account, 3 Basic Auth check failed.
 set -euo pipefail
 
 DIR=${1:?report_dir}; PROJECT=${2:?pages_project}; ACCOUNT=${3:?vfa_account_id}
@@ -24,10 +24,15 @@ export CLOUDFLARE_ACCOUNT_ID="$ACCOUNT"
 DIR=$(cd "$DIR" && pwd)
 PAGES=$(cd "$(dirname "$0")/pages" && pwd)  # wrangler runs from here so it uploads ./functions/_middleware.js
 
+DEFAULT_AUTH="vitalify:production"  # shared team default, guessable — a project can override it (README)
 AUTH_FILE="$HOME/.dev2-workflow/report-auth/$PROJECT"
 AUTH=${REPORT_AUTH:-$(head -n1 "$AUTH_FILE" 2>/dev/null || true)}
+if [[ -z "$AUTH" ]]; then
+  AUTH=$DEFAULT_AUTH
+  echo "NOTE: using the shared default report password (no REPORT_AUTH, no $AUTH_FILE)." >&2
+fi
 if [[ "$AUTH" != ?*:?* ]]; then
-  echo "STOP: no report password. Put one line 'user:password' in $AUTH_FILE (chmod 600), or set REPORT_AUTH." >&2
+  echo "STOP: report password must be one line 'user:password' (REPORT_AUTH or $AUTH_FILE)." >&2
   exit 1
 fi
 
@@ -42,7 +47,8 @@ fi
 # 2. Create the Pages project on first use, then (re)set the Basic Auth secrets for production and preview.
 #    Pages binds secrets at deploy time, so setting them before every deploy also applies a rotated password.
 if ! "${WRANGLER[@]}" pages project list 2>/dev/null | grep -qw "$PROJECT"; then
-  "${WRANGLER[@]}" pages project create "$PROJECT" --production-branch main
+  # from $PAGES: its functions/ keeps wrangler on classic Pages (no Pages→Workers delegation)
+  (cd "$PAGES" && "${WRANGLER[@]}" pages project create "$PROJECT" --production-branch main)
 fi
 for env in production preview; do
   printf '%s' "${AUTH%%:*}" | "${WRANGLER[@]}" pages secret put REPORT_USER --project-name "$PROJECT" --env "$env" >/dev/null &&
@@ -68,9 +74,12 @@ status() {  # status <url> [with-auth] -> HTTP code; credentials reach curl on s
 }
 
 protected() {  # only proven protection passes: 401 without credentials AND 200 with the right ones
-  local anon authed
-  sleep 5
-  anon=$(status "$1/"); authed=$(status "$1/" auth)
+  local anon authed i
+  for i in {1..36}; do  # a new project's DNS/TLS can take a few minutes: retry while unreachable (000)
+    sleep 5
+    anon=$(status "$1/"); [[ "$anon" == 000* ]] || break
+  done
+  authed=$(status "$1/" auth)
   if [[ "$anon" == "401" && "$authed" == "200" ]]; then
     echo "OK protected (HTTP 401 without login, 200 with) $1"
     return 0

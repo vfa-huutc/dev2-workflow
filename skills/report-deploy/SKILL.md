@@ -28,9 +28,9 @@ applied) → its OKs are unverified: say so to the dev before deploying.
    feature or run). Each run is a preview deployment on branch `<feature>-<run>`:
    `https://<feature>-<run>.<pages_project>.pages.dev`; re-publishing the run after a re-run pass updates the same URL.
    The project is created on the first deploy only. Every deploy uploads the Basic Auth middleware and sets the
-   project's password secrets from `~/.dev2-workflow/report-auth/<pages_project>` (or `REPORT_AUTH`); never read,
-   print or ask for the password in the conversation.
-   - exit 1 with "no report password" → the dev creates that file (README "Report password (Basic Auth)"). Stop.
+   project's password secrets from `REPORT_AUTH`, else `~/.dev2-workflow/report-auth/<pages_project>`, else the shared,
+   guessable team default (README "Report password (Basic Auth)" — tell the dev when the default is in use, so they
+   can set a project password); never read, print or ask for the password in the conversation.
    - exit 2 → wrong account: tell the dev to `npx wrangler login` with their @vitalify.asia account. Stop.
    - exit 3 → the URL loads without the password (or not with it): **do not share it**; point the dev to README
      "Report password (Basic Auth)". Stop.
