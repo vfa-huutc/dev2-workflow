@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run: bash tests/test_deploy.sh — deploy.sh guards with a fake wrangler and fake curl results (no network, no deploy).
+# Run: bash tests/test_deploy.sh — deploy.sh guards with a fake wrangler and a fake curl (no network, no deploy).
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd); tmp=$(mktemp -d)
 cat > "$tmp/wrangler" <<'W'
@@ -8,27 +8,56 @@ case "$*" in
   *whoami*) echo "│ VFA DevOps │ 68ade6e915535e84a24015c51b90317b │";;
   *"project list"*) printf '│ Project Name │ Project Domains       │ Git Provider │ Last Modified │\n│ qa-report-x  │ qa-report-x.pages.dev │ No           │ 1 day ago     │\n';;
   *"project create"*) touch "$(dirname "$0")/created-$4";;
-  *"pages deploy"*) echo "Deployment complete! https://abc.qa-report-x.pages.dev";;
+  *"secret put"*) echo "$*=$(cat)" >> "$FAKE_LOG";;
+  *"pages deploy"*) [[ -f functions/_middleware.js ]] || exit 1; echo "Deployment complete! https://abc.qa-report-x.pages.dev";;
 esac
 W
-chmod +x "$tmp/wrangler"; mkdir "$tmp/rep"; echo x > "$tmp/rep/index.html"
+cat > "$tmp/curl" <<'C'
+#!/usr/bin/env bash
+if [[ " $* " == *" -K - "* ]]; then
+  [[ "$(cat)" == "$FAKE_WANT" ]] && echo -n "$FAKE_AUTHED" || echo -n 401
+else
+  echo -n "$FAKE_ANON"
+fi
+C
+chmod +x "$tmp/wrangler" "$tmp/curl"; mkdir "$tmp/rep"; echo x > "$tmp/rep/index.html"
+export FAKE_LOG="$tmp/log" FAKE_WANT='user = "qa:p\"w\\x"' PATH="$tmp:$PATH" HOME="$tmp/home"
+sed "s|WRANGLER=(npx --yes wrangler@4.147.0)|WRANGLER=($tmp/wrangler)|; s|sleep 5|:|" "$here/scripts/deploy.sh" > "$tmp/d.sh"
+ln -s "$here/scripts/pages" "$tmp/pages"; trap 'rm -rf "$tmp"' EXIT
 fail=0
-check() {  # check <curl result> <account> <project> <expected exit>
-  sed "s|WRANGLER=(npx --yes wrangler@4.147.0)|WRANGLER=($tmp/wrangler)|; s|sleep 5|:|; s#curl -s -o /dev/null -w '%{http_code} %{redirect_url}\\\\n' \"\$1/\" || echo \"000 -\"#echo \"$1\"#" \
-    "$here/scripts/deploy.sh" > "$tmp/d.sh"
-  bash "$tmp/d.sh" "$tmp/rep" "$3" "$2" feat-run1 >/dev/null 2>&1; rc=$?
-  [[ $rc == "$4" ]] || { echo "FAIL: curl='$1' account=$2 project=$3 → exit $rc, want $4"; fail=1; }
+check() {  # check <anon code> <authed code> <account> <project> <expected exit> [REPORT_AUTH]
+  : > "$FAKE_LOG"
+  out=$(FAKE_ANON=$1 FAKE_AUTHED=$2 REPORT_AUTH=${6-'qa:p"w\x'} bash "$tmp/d.sh" "$tmp/rep" "$4" "$3" feat-run1 2>&1); rc=$?
+  [[ $rc == "$5" ]] || { echo "FAIL: anon=$1 authed=$2 account=$3 project=$4 → exit $rc, want $5"; fail=1; }
+  [[ "$out" != *'p"w'* && "$out" != *'vitalify:production'* ]] || { echo "FAIL: password printed"; fail=1; }  # "@vitalify.asia" in the login hint is not the password
+}
+secrets() {  # secrets <user> <password> — both set for production and preview by the last check
+  local e
+  for e in production preview; do
+    grep -qxF "pages secret put REPORT_USER --project-name qa-report-x --env $e=$1" "$FAKE_LOG" &&
+    grep -qxF "pages secret put REPORT_PASSWORD --project-name qa-report-x --env $e=$2" "$FAKE_LOG" ||
+      { echo "FAIL: secrets for $e are not $1:<password>"; fail=1; }
+  done
 }
 A=68ade6e915535e84a24015c51b90317b
-check "302 https://vfa.cloudflareaccess.com/login" $A qa-report-x 0
-check "403 -" $A qa-report-x 0
-check "200 -" $A qa-report-x 3
-check "000 -" $A qa-report-x 3
-check "302 https://evil.example/login" $A qa-report-x 3
-check "302 https://vfa.cloudflareaccess.com/login" 000wrong qa-report-x 2
-check "302 https://vfa.cloudflareaccess.com/login" $A qa-report-run-20261021 1
+check 401 200 $A qa-report-x 0; secrets qa 'p"w\x'
+check 200 200 $A qa-report-x 3         # public
+check 401 401 $A qa-report-x 3         # right password refused
+check 403 200 $A qa-report-x 3         # not our middleware
+check 000 000 $A qa-report-x 3         # unreachable
+check 401 200 000wrong qa-report-x 2
+check 401 200 $A qa-report-run-20261021 1
+check 401 200 $A qa-report-x 1 "nocolon"  # malformed
+FAKE_WANT='user = "vitalify:production"' check 401 200 $A qa-report-x 0 ""  # nothing set → shared default
+secrets vitalify production
+mkdir -p "$tmp/home/.dev2-workflow/report-auth"; printf 'qa:p"w\\x\n' > "$tmp/home/.dev2-workflow/report-auth/qa-report-x"
+check 401 200 $A qa-report-x 0 ""      # the file wins over the default
+secrets qa 'p"w\x'
+printf 'file:other\n' > "$tmp/home/.dev2-workflow/report-auth/qa-report-x"
+check 401 200 $A qa-report-x 0         # REPORT_AUTH wins over the file
+secrets qa 'p"w\x'
 # the create step runs only when the EXACT name is missing from the (table-formatted) list: "qa" is not "qa-report-x"
-check "302 https://vfa.cloudflareaccess.com/login" $A qa 1   # created, then exit 1: the fake deploy URL is not *.qa.pages.dev
+check 401 200 $A qa 1                  # created, then exit 1: the fake deploy URL is not *.qa.pages.dev
 [[ ! -e "$tmp/created-qa-report-x" ]] || { echo "FAIL: existing project qa-report-x was created again"; fail=1; }
 [[ -e "$tmp/created-qa" ]] || { echo "FAIL: project qa was not created (name matched as a prefix of qa-report-x)"; fail=1; }
-rm -rf "$tmp"; [[ $fail == 0 ]] && echo ok; exit $fail
+[[ $fail == 0 ]] && echo ok; exit $fail

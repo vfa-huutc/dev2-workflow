@@ -1,6 +1,6 @@
 ---
 name: report-deploy
-description: Build the HTML report for a test run, write results back into the test case Excel, and deploy the report to Cloudflare Pages on the VFA account behind Cloudflare Access. Step 6 of dev2-workflow.
+description: Build the HTML report for a test run, write results back into the test case Excel, and deploy the report to Cloudflare Pages on the VFA account behind HTTP Basic Auth (a shared report password). Step 6 of dev2-workflow.
 ---
 
 # report-deploy
@@ -31,9 +31,13 @@ applied) → its OKs are unverified: `status.py run … deployed` refuses it; ap
    **One Pages project per client project** — always `config.cloudflare.pages_project` (never a name made from the
    feature or run). Each run is a preview deployment on branch `<feature>-<run>`:
    `https://<feature>-<run>.<pages_project>.pages.dev`; re-publishing the run after a re-run pass updates the same URL.
-   The project is created on the first deploy only.
+   The project is created on the first deploy only. Every deploy uploads the Basic Auth middleware and sets the
+   project's password secrets from `REPORT_AUTH`, else `~/.dev2-workflow/report-auth/<pages_project>`, else the shared,
+   guessable team default (README "Report password (Basic Auth)" — tell the dev when the default is in use, so they
+   can set a project password); never read, print or ask for the password in the conversation.
    - exit 2 → wrong account: tell the dev to `npx wrangler login` with their @vitalify.asia account. Stop.
-   - exit 3 → the URL is reachable without Access: **do not share it**; point the dev to README "Cloudflare Access setup". Stop.
+   - exit 3 → the URL loads without the password (or not with it): **do not share it**; point the dev to README
+     "Report password (Basic Auth)". Stop.
 4. Print: counts per status, the `REPORT_URL`, and the **Outputs** block (local `report/index.html`, Excel with results,
    `fix-plan.md`), and the fix plan rows (NG / Pending / Not test with cause and next action). NG / Pending do not block
    a deploy; the next re-run pass starts from the fix plan (test-run "Re-run pass").
