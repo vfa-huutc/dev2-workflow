@@ -32,7 +32,7 @@ late, diffs or answers not applied yet and the newest run's review / deploy stat
 | `audit-approval` | **checkpoint 2** — show the audit summary again (testcase-audit step 3) and apply the fixes the dev accepts |
 | `spec-to-code` | code mode: read `PLUGIN/skills/spec-to-code/SKILL.md` and follow it (it is only run on the dev's ask, and `--code` is that ask), with its "Inside qa-flow" inputs. Its plan approval is a checkpoint; it ends with the code uncommitted and a PR description |
 | `code-commit` | **checkpoint** — list the uncommitted files (code + `tests/e2e-playwright/`) and the proposed commit message, and ask: the dev commits them themself, asks you to commit them now, or says to run on the uncommitted tree (the report then names `<sha>+dirty-…`). Commit only on that explicit ask (conventions "Never commit without the dev's permission"); a resume or an earlier OK is not one. Then `status.py set qa/<feature> spec-to-code committed` and go on |
-| `test-run` | `dev2-workflow:test-run`, a full run (**checkpoint 3** fresh local DB and profile checkpoints happen inside) |
+| `test-run` | `dev2-workflow:test-run`, a full run (its estimate + speed question, then **checkpoint 3** fresh local DB and profile checkpoints, happen inside) |
 | `verifier` | the run stopped before its verifier: test-run steps 7–8 on `facts.run.path` |
 | `preview-review` | **checkpoint 5** — the preview at `facts.status.preview` dies with the session: serve it again if the URL does not answer (test-run step 8), then ask the one question there |
 | `report-deploy` | `dev2-workflow:report-deploy` (its publish question unless the dev already said "publish" in this conversation) |

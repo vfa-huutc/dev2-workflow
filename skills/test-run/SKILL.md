@@ -22,6 +22,36 @@ Steps 1–3 as usual (restore the run's dump again), step 4 applies the fix-plan
 `-g "<id>|<id>…"`, step 6 collects without `--only` (every pass merged; keep `meta.json`), step 7 as "Re-run pass" there,
 steps 7b–8 as usual — the review starts again.
 
+## 0. Estimate and speed options (before anything else)
+`uv run PLUGIN/scripts/estimate.py plan qa/<feature> --gen <tests.repo>/<tests.dir>/specs/<feature>/cases.gen.ts --save $RUN`
+(subset run / re-run pass: `--only <ids>`; `--workers <n>` only when `qa/profile.md` says tests are isolated per worker,
+i.e. each worker has its own user and rows. One shared test user means never). It runs before step 4 regenerates
+`cases.gen.ts`, so it can see which cases changed. It prints the three phases (writing tests, the Playwright pass, the
+verifiers) and what each speed-up saves. A phase with no history uses a rough default and says so: pass that on, and
+never present it as measured.
+Estimate under 20 min → print it and go on. Otherwise show it and ask **once** (multi-select; nothing picked = the
+standard run), listing only the options that apply, each with its saving from the estimate:
+- **Same quality** (same assertions, evidence and verifier; only the order or the waiting changes):
+  - *Parallel authoring*: one agent per spec group (step 4 "Parallel authoring").
+  - *Overlap*: the pass runs in chunks. Reused tests go first, then each group as soon as its file is ready, while the
+    other groups are still being written (step 5 "Chunks").
+  - *Shorter stub timeouts* (only when the estimate lists slow tests): when they wait on a client timeout against a
+    stub, shorten that timeout in the workspace start script (no repo change). Cases whose Expected line is about the
+    wait itself run in their own chunk with the real timeout.
+  - *Workers* (only with `--workers`): `--workers=<n>`.
+- **Faster, but something is lost** (say what, plainly):
+  - *retries 0* (`--retries=0`): no flaky detection, so a one-off failure reads NG until a re-run pass.
+  - *Video and trace on failures only* (`PW_MEDIA=failures`). If the config has no `PW_MEDIA`, add the template's lines
+    in `tests.dir`. OK cases keep their screenshots, `shot()` and DB snapshots (what the verifier reads) but lose video
+    and trace in the report. Smaller report, faster collect and deploy.
+  - *Fewer cases*: a subset run of the new and changed cases only. It is not written to the Excel and not published.
+Never offered for speed: skipping or sampling the verifier, weaker or fewer assertions, less evidence, skipping the fresh
+DB, or a fix loop inside the pass.
+Record the choice in `notes.md` and in `meta.json` `settings` (step 6, e.g. `["parallel authoring x4", "retries 0"]`,
+shown in the report header). Stamp the phases so later estimates learn from this run:
+`uv run PLUGIN/scripts/estimate.py mark $RUN author start agents=<n>` … `author end` around step 4, `run start` / `run end`
+around step 5, `verify start agents=<n>` / `verify end` around step 7. Each `end` prints actual vs estimate.
+
 ## 1. Checkpoint 3 — fresh local DB (every run)
 Stop the project's running apps first (a DB recreated under a running app breaks its connection pool); step 2 starts them.
 Bring up the DB (`config.db.compose`), then by `config.db.source`:
@@ -78,9 +108,22 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
     No `config.batch` → `notTest('batch runner not configured')` and tell the dev to add it via `/dev2-workflow:setup`.
   - **Native** (native mobile app screens, not a webview): `notTest('native app runner not configured')` unless
     `qa/profile.md` defines a native runner.
+- **Parallel authoring** (step 0 option): generate `cases.gen.ts` first, then dispatch one agent per spec group, all in
+  one message. Give each one its case ids, this step's text, `qa/profile.md`, `cases.json`, the `cases.gen.ts` path, the
+  FE/BE source roots and its dry-run command:
+  `PLUGIN/scripts/pw_lock.sh WS env RUN_DIR=WS/qa/<feature>/dry-<group> SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test --retries=0 <group>.pw.ts`
+  (run from `tests.dir`). The lock makes dry runs take turns on the one stack. `dry-*`, never `run-*`, because a dry run is
+  not a run. Each agent writes only `specs/<feature>/<group>.pw.ts` and asks you for any helper change. Before a group
+  runs officially, check its file: every Expected line in an `expectation()` with an assertion, titles from `tc()`.
 
 ## 5. Run
-`cd <tests.repo>/tests/e2e-playwright && RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test` (retries=1 → flaky detection).
+`cd <tests.repo>/tests/e2e-playwright && RUN_DIR=$RUN SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test` (retries=1 → flaky detection),
+plus the step 0 choices (`--retries=0`, `--workers=<n>`, `PW_MEDIA=failures`). While authoring agents may still dry run,
+run it through `PLUGIN/scripts/pw_lock.sh WS env … playwright test …`, so no dry run seeds data in the middle of it.
+**Chunks** (step 0 "Overlap"): the pass is several Playwright commands in this run folder, one after another, each
+through `pw_lock.sh` and limited to its spec files. Chunk 1 runs without `PW_PASS`, chunk n with `PW_PASS=-c<n>`. Every
+case runs in exactly one chunk. Chunks are pass 1, not re-runs, and collect merges them like passes. Collect and the
+verifier wait for the last chunk (collect rewrites the evidence folder, so never collect while a verifier reads it).
 **One pass, results as they are.** A failing case is a result of the run — do not loop fix → re-run inside it. Every
 non-OK case goes into the fix plan (step 7b) and is fixed in a re-run pass or the next run. Only exception: a **broken
 environment** (app not up, login impossible, every test failing the same way) is not a result — fix the environment and
@@ -94,7 +137,7 @@ never publishes. Script fixes may change locators, waits and seed data — **nev
 of its assertion. List them in `$RUN/notes.md`. A real app/spec mismatch stays NG.
 
 ## 6. Collect
-- Write `$RUN/meta.json`: `{"feature", "round", "dump_date": BACKUP_FINISH_DATE, "commits": {"FE": git short sha, "BE": …}, "run": "<run dir name>"}`
+- Write `$RUN/meta.json`: `{"feature", "round", "dump_date": BACKUP_FINISH_DATE, "commits": {"FE": git short sha, "BE": …}, "run": "<run dir name>", "settings": [step 0 choices, if any]}`
   (`round` = the Excel result block, 1 = 1ST TEST, 2 = 2ND TEST, … as `testcase_layout.rounds` lists them: ask the dev
   on a full run — default the previous full run's round, the next one once the devs have fixed the app; a subset run is
   never written to the Excel, so leave it out; a re-run pass keeps the run's `meta.json`).
@@ -139,8 +182,9 @@ Expected column and commit them on their branch (do not commit unless the dev as
 - Open `http://127.0.0.1:<port>/` for the dev (the app's browser pane if available) and print the link.
 - Full runs and re-run passes (a subset run leaves it as it was):
   `uv run PLUGIN/scripts/status.py set qa/<feature> test-run "local report review" run=<run dir name> preview=<url>`
-- Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
-  local report `report/index.html` + preview URL, `fix-plan.md`, generated spec files in the repo
+- Print the time each phase took next to its estimate (the `estimate.py mark … end` lines), then the **Outputs** block
+  (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`, local report
+  `report/index.html` + preview URL, `fix-plan.md`, `timing.json`, generated spec files in the repo
   (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
 - **Stop here** and ask one question: **"Reviewed — publish now?"** (review the report and the fix plan: NG / Pending /
   Not test reasons and causes, evidence of a few OK cases; a report with NG / Pending is deployable — the fix plan says

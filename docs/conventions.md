@@ -36,7 +36,8 @@ qa/<feature>/
   Testcase_<feature>.xlsx  cases.json
   audit.md
   spec-diff-<ver>.md
-  run-<yyyymmdd-hhmm>/           # pw-report*.json, results.json, meta.json, verdicts*.json, fix-plan.md, notes.md, state.json, report/
+  run-<yyyymmdd-hhmm>/           # pw-report*.json, results.json, meta.json, verdicts*.json, fix-plan.md, notes.md, state.json, timing.json, report/
+  dry-<group>/                   # test-run parallel authoring: one agent's dry runs (not a run; never read by status.py)
   code-review-<date>.md          # spec-to-code: the code-spec-reviewer's findings
 golden/<case>/                   # golden-check: inputs/ (frozen feature inputs), golden.json, case.json, history.jsonl
 qa/_golden-<case>/               # golden-check scratch feature, recreated every run
@@ -82,7 +83,11 @@ qa/_golden-<case>/               # golden-check scratch feature, recreated every
   diffs / answers not applied, cases changed since the audit, the newest full run's state and fix plan).
 - **Round** = a result block of the test case Excel (1ST TEST, 2ND TEST …, `meta.json` `round`); a new round is a new
   full run after the devs fixed the app. **Pass** = one Playwright pass inside a run (`PW_PASS=-pass<n>`, test-run
-  "Re-run pass") that re-runs some cases after test-script fixes; the run's report merges its passes.
+  "Re-run pass") that re-runs some cases after test-script fixes; the run's report merges its passes. **Chunk** = one
+  Playwright command of pass 1 when the dev chose to overlap writing and running (`PW_PASS=-c<n>`, test-run step 5):
+  each case runs in exactly one chunk.
+- `<run>/timing.json` (`estimate.py`): the step 0 estimate and the phase stamps (`author` / `run` / `verify`), which
+  later estimates learn from.
 
 ## Language and style
 

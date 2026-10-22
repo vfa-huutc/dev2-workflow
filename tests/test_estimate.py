@@ -1,0 +1,62 @@
+"""Run: uv run python tests/test_estimate.py"""
+import contextlib, io, json, sys, tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import cases_ts
+import estimate
+
+
+def quiet(fn, *a, **k):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        r = fn(*a, **k)
+    return r, out.getvalue()
+
+
+def main():
+    f = Path(tempfile.mkdtemp()) / "qa" / "buy"; (f / "run-1").mkdir(parents=True)
+    case = lambda i, exp: {"id": f"TC-buy-000{i}", "small": f"c{i}", "expected": exp}
+    (f / "cases.json").write_text(json.dumps({"cases": [case(i, ["A"]) for i in range(1, 4)]}))
+    gen = f / "cases.gen.ts"
+    quiet(cases_ts.main, f / "cases.json", gen)  # generated before the case text changed
+    (f / "cases.json").write_text(json.dumps({"cases": [case(1, ["A"]), case(2, ["A", "B"]), case(3, ["A"]), case(4, ["A"]),
+                                                        case(5, ["A"]), {**case(6, ["A"]), "obsolete": True}]}))
+    (f / "run-1/results.json").write_text(json.dumps({"cases": [
+        {"id": "TC-buy-0001", "status": "OK"}, {"id": "TC-buy-0002", "status": "OK"}, {"id": "TC-buy-0003", "status": "NG"},
+        {"id": "TC-buy-0004", "status": "Not test", "reason": "no automated test"}]}))
+    t = lambda title, *d: {"title": title, "tests": [{"results": [{"duration": x * 1000} for x in d]}]}
+    (f / "run-1/pw-report.json").write_text(json.dumps({"stats": {"duration": 60000}, "suites": [{"specs": [
+        t("TC-buy-0001 c1", 5), t("TC-buy-0002 c2", 5), t("TC-buy-0003 c3", 5, 5), t("x", 40)]}]}))
+
+    est, out = quiet(estimate.plan, f, gen=gen, save=f / "run-2")
+    # never had a test -> write; text changed since cases.gen.ts -> update; obsolete -> left out
+    assert est["tests"] == {"write": ["TC-buy-0004", "TC-buy-0005"], "update": ["TC-buy-0002"], "reuse": ["TC-buy-0001", "TC-buy-0003"]}, est["tests"]
+    assert est["run"]["s_per_test"] == 15.0 and est["run"]["min"] == 5 * 15 / 60  # report wall time / tests, retries included
+    assert "rough default" in est["author"]["src"] and est["author"]["min"] == 2.5 * estimate.PILOT["author_min"]
+    assert est["levers"]["retries_0"]["saves_min"] > 0 and est["levers"]["long_waits"]["tests"] == 1
+    assert "Estimate for 5 cases" in out and "2 new, 1 to update, 2 reused" in out
+    assert json.loads((f / "run-2/timing.json").read_text())["estimate"]["cases"] == 5
+
+    # timed phases teach the next plan: 20 min x 2 agents for 9 new + 2 updated (10 units) = 4 min per test per agent
+    tm = json.loads((f / "run-2/timing.json").read_text())
+    tm["estimate"]["tests"].update(write=[f"w{i}" for i in range(9)], update=["u1", "u2"])
+    tm["author"] = {"start": "2026-10-22T10:00:00+07:00", "end": "2026-10-22T10:20:00+07:00", "agents": "2"}
+    tm["verify"] = {"start": "2026-10-22T11:00:00+07:00", "end": "2026-10-22T11:06:00+07:00", "agents": "1"}
+    (f / "run-2/timing.json").write_text(json.dumps(tm))
+    est, _ = quiet(estimate.plan, f, gen=gen)
+    assert est["author"]["min_per_test"] == 4 and est["author"]["src"] == "1 timed runs", est["author"]
+    assert est["verify"]["min"] == 6, est["verify"]
+    # subset: only the given ids
+    est, _ = quiet(estimate.plan, f, only=["TC-buy-0005"])
+    assert est["cases"] == 1 and est["tests"]["write"] == ["TC-buy-0005"]
+
+    # mark stamps the phase and prints actual vs estimate
+    _, out = quiet(estimate.main, ["mark", str(f / "run-2"), "run", "start"])
+    _, out = quiet(estimate.main, ["mark", str(f / "run-2"), "run", "end"])
+    assert out.startswith("run: <1 min (estimated 1 min)"), out
+    print("ok")
+
+
+if __name__ == "__main__":
+    main()
