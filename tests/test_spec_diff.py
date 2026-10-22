@@ -23,7 +23,8 @@ def main():
     new["B6"].font = Font(strike=True)                       # backup step struck = removed by the client
     new["B5"].comment = Comment("confirm with WB4", "client")  # comment added
     wb.save(d / "spec.xlsx")
-    (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-1", "ref": "A1–H2"}, {"id": "S-2", "ref": "B3–B6"}]}))
+    (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-1", "sheet": "Batch_v1.4", "ref": "A1–H2"},
+        {"id": "S-2", "sheet": "Batch_v1.4", "ref": "B3–B6"}]}))
 
     out = io.StringIO()
     with contextlib.redirect_stdout(out):

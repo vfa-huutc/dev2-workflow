@@ -44,6 +44,31 @@ def main():
         qa_xlsx.write(d / "q.json", out)
     ws = openpyxl.load_workbook(out)["Q&A"]
     assert ws["J2"].value == "Closed" and ws["H2"].value == "はい、その通りです。"
+    # a JSON answer that differs from the client's cell is a conflict, never an overwrite; answer_update must quote the
+    # cell it replaces and is one-shot, so a newer client answer makes the same update a conflict again
+    q["questions"] = [dict(q["questions"][0], answer="いいえ")]
+    (d / "q.json").write_text(json.dumps(q))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            qa_xlsx.write(d / "q.json", out)
+        raise AssertionError("conflicting answer overwrote the client's cell")
+    except ValueError as e:
+        assert "answer_update" in str(e), e
+    assert openpyxl.load_workbook(out)["Q&A"]["H2"].value == "はい、その通りです。"
+    q["questions"][0]["answer_update"] = {"actor": "qa", "reason": "Client corrected it by mail", "replaces": "はい、その通りです。"}
+    (d / "q.json").write_text(json.dumps(q))
+    for _ in range(2):  # applying twice is a no-op
+        with contextlib.redirect_stdout(io.StringIO()):
+            qa_xlsx.write(d / "q.json", out)
+    assert openpyxl.load_workbook(out)["Q&A"]["H2"].value == "いいえ"
+    wb = openpyxl.load_workbook(out); wb["Q&A"]["H2"] = "やはり、はい"; wb.save(out)  # newer client answer
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            qa_xlsx.write(d / "q.json", out)
+        raise AssertionError("stale answer_update clobbered a newer client answer")
+    except ValueError as e:
+        assert "newer client answer" in str(e), e
+    assert openpyxl.load_workbook(out)["Q&A"]["H2"].value == "やはり、はい"
     print("ok")
 
 

@@ -65,6 +65,7 @@ def visuals_by_sheet(path, images_dir=None):
         for no, s in enumerate(wb.find("m:sheets", NS), 1):
             part = wrels[s.get(f"{{{NS['r']}}}id")][1]
             found = []
+            picture_no = 0
             for kind, target in rels(z, part).values():
                 if kind != "drawing":
                     continue
@@ -88,8 +89,8 @@ def visuals_by_sheet(path, images_dir=None):
                         if not (images_dir and media in names):
                             continue
                         Path(images_dir).mkdir(parents=True, exist_ok=True)
-                        suffix = f"_{i + 1}" if len(pics) > 1 else ""
-                        f = Path(images_dir) / f"{no:02d}_{v['from'] or 'x'}{suffix}{Path(media).suffix.lower()}"
+                        picture_no += 1
+                        f = Path(images_dir) / f"{no:02d}_{v['from'] or 'x'}_{picture_no:03d}{Path(media).suffix.lower()}"
                         f.write_bytes(z.read(media))
                         target = v if k == "image" and len(pics) == 1 else {"kind": "image", "from": v["from"], "to": v["to"], "text": ""}
                         target["file"] = f"{Path(images_dir).name}/{f.name}"
@@ -126,8 +127,10 @@ def main(spec, out_dir):
         fname = f"sheets/{no:02d}_{re.sub(r'[^0-9A-Za-z._-]+', '_', ws.title)}.txt"
         (out / fname).write_text("\n".join(lines), encoding="utf-8")
         index.append({"no": no, "name": ws.title, "state": ws.sheet_state, "dims": ws.dimensions,
-                      "cells": cells, "struck": struck, "file": fname, "visuals": vis.get(ws.title, [])})
-    (out / "index.json").write_text(json.dumps({"spec": str(spec), "sheets": index}, ensure_ascii=False, indent=1), encoding="utf-8")
+                      "cells": cells, "struck": struck, "file": fname, "visuals": vis.get(ws.title, []),
+                      "uncalculated_formulas": [f for f in book.formula_gaps if f["sheet"] == ws.title]})
+    (out / "index.json").write_text(json.dumps({"spec": str(spec), "sheets": index,
+        "requires_formula_review": bool(book.formula_gaps)}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"dump: {(out / 'index.json').resolve()}  (sheets: {(out / 'sheets').resolve()}/)")
     if any(v.get("file") for s in index for v in s["visuals"]):
         print(f"images: {(out / 'images').resolve()}/  (embedded pictures, readable directly)")
