@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Deploy a static report to Cloudflare Pages under the VFA org account, then prove Access protects it.
+# Deploy a static report to Cloudflare Pages under the VFA org account, behind HTTP Basic Auth, then prove the auth works.
 #   deploy.sh <report_dir> <pages_project> <vfa_account_id> [branch]
 # ONE Pages project per client project (config.cloudflare.pages_project, e.g. qa-report-robo-batch), shared by every
 # feature and run; each run is a preview deployment on branch <feature>-<run> inside it — never a new project per run.
-# Exit codes: 1 usage/deploy error, 2 wrong Cloudflare account, 3 report reachable without Access.
+# Basic Auth = scripts/pages/functions/_middleware.js, uploaded with every deploy. Its credentials are the Pages secrets
+# REPORT_USER / REPORT_PASSWORD, (re)set before each deploy from $REPORT_AUTH or ~/.dev2-workflow/report-auth/<project>
+# (one line "user:password", outside any repo). The password is never printed or put on a command line.
+# Exit codes: 1 usage/deploy error or no credentials, 2 wrong Cloudflare account, 3 Basic Auth check failed.
 set -euo pipefail
 
 DIR=${1:?report_dir}; PROJECT=${2:?pages_project}; ACCOUNT=${3:?vfa_account_id}
@@ -18,6 +21,15 @@ WRANGLER=(npx --yes wrangler@4.147.0)
 export CLOUDFLARE_ACCOUNT_ID="$ACCOUNT"
 
 [[ -f "$DIR/index.html" ]] || { echo "no $DIR/index.html — run the report step first" >&2; exit 1; }
+DIR=$(cd "$DIR" && pwd)
+PAGES=$(cd "$(dirname "$0")/pages" && pwd)  # wrangler runs from here so it uploads ./functions/_middleware.js
+
+AUTH_FILE="$HOME/.dev2-workflow/report-auth/$PROJECT"
+AUTH=${REPORT_AUTH:-$(head -n1 "$AUTH_FILE" 2>/dev/null || true)}
+if [[ "$AUTH" != ?*:?* ]]; then
+  echo "STOP: no report password. Put one line 'user:password' in $AUTH_FILE (chmod 600), or set REPORT_AUTH." >&2
+  exit 1
+fi
 
 # 1. Only ever deploy as the VFA org account.
 WHO=$("${WRANGLER[@]}" whoami 2>&1 || true)
@@ -27,38 +39,50 @@ if ! grep -q "$ACCOUNT" <<<"$WHO"; then
   exit 2
 fi
 
-# 2. Create the Pages project on first use.
+# 2. Create the Pages project on first use, then (re)set the Basic Auth secrets for production and preview.
+#    Pages binds secrets at deploy time, so setting them before every deploy also applies a rotated password.
 if ! "${WRANGLER[@]}" pages project list 2>/dev/null | grep -qw "$PROJECT"; then
   "${WRANGLER[@]}" pages project create "$PROJECT" --production-branch main
 fi
+for env in production preview; do
+  printf '%s' "${AUTH%%:*}" | "${WRANGLER[@]}" pages secret put REPORT_USER --project-name "$PROJECT" --env "$env" >/dev/null &&
+  printf '%s' "${AUTH#*:}" | "${WRANGLER[@]}" pages secret put REPORT_PASSWORD --project-name "$PROJECT" --env "$env" >/dev/null ||
+    { echo "could not set the report secrets ($env)" >&2; exit 1; }
+done
 
 deploy() {  # deploy <dir> <branch> -> prints the deployment URL
   local out url
-  out=$("${WRANGLER[@]}" pages deploy "$1" --project-name "$PROJECT" --branch "$2" --commit-dirty=true 2>&1) || { echo "$out" >&2; return 1; }
+  out=$(cd "$PAGES" && "${WRANGLER[@]}" pages deploy "$1" --project-name "$PROJECT" --branch "$2" --commit-dirty=true 2>&1) || { echo "$out" >&2; return 1; }
   url=$(grep -Eo "https://[A-Za-z0-9.-]+\.${PROJECT}\.pages\.dev" <<<"$out" | tail -1)
   [[ -n "$url" ]] || { echo "could not find deployment URL in wrangler output" >&2; return 1; }
   echo "$url"
 }
 
-protected() {  # only proven protection passes: a redirect to Cloudflare Access login, or 401/403
-  local code loc
+status() {  # status <url> [with-auth] -> HTTP code; credentials reach curl on stdin (-K -), never on its command line
+  if [[ -n "${2:-}" ]]; then
+    local esc=${AUTH//\\/\\\\}; esc=${esc//\"/\\\"}
+    curl -s -o /dev/null -w '%{http_code}' -K - "$1" <<<"user = \"$esc\"" || echo 000
+  else
+    curl -s -o /dev/null -w '%{http_code}' "$1" || echo 000
+  fi
+}
+
+protected() {  # only proven protection passes: 401 without credentials AND 200 with the right ones
+  local anon authed
   sleep 5
-  read -r code loc < <(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' "$1/" || echo "000 -")
-  if [[ "$code" =~ ^30[1-8]$ && "$loc" == *cloudflareaccess.com* ]] || [[ "$code" == "401" || "$code" == "403" ]]; then
-    echo "OK protected (HTTP $code) $1"
+  anon=$(status "$1/"); authed=$(status "$1/" auth)
+  if [[ "$anon" == "401" && "$authed" == "200" ]]; then
+    echo "OK protected (HTTP 401 without login, 200 with) $1"
     return 0
   fi
-  if [[ "$code" == "200" ]]; then
-    echo "FAIL: $1 is publicly readable (HTTP 200). Cloudflare Access is not protecting preview URLs." >&2
-  else
-    echo "FAIL: could not prove $1 is behind Cloudflare Access (HTTP $code${loc:+, redirect $loc})." >&2
-  fi
-  echo "Fix Access (README: 'Cloudflare Access setup'), then re-run." >&2
+  [[ "$anon" == "401" ]] || echo "FAIL: $1 without credentials → HTTP $anon (want 401). Basic Auth is not protecting it." >&2
+  [[ "$authed" == "200" ]] || echo "FAIL: $1 with the report credentials → HTTP $authed (want 200)." >&2
+  echo "See README 'Report password (Basic Auth)', then re-run." >&2
   return 1
 }
 
-# 3. Prove Access works with an empty placeholder BEFORE any report content goes up.
-PROBE=$(mktemp -d); echo '<!doctype html><title>access check</title>' > "$PROBE/index.html"
+# 3. Prove Basic Auth works with an empty placeholder BEFORE any report content goes up.
+PROBE=$(mktemp -d); echo '<!doctype html><title>auth check</title>' > "$PROBE/index.html"
 PURL=$(deploy "$PROBE" access-check) || exit 1
 protected "$PURL" || exit 3
 

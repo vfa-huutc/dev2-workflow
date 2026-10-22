@@ -146,7 +146,7 @@ Expected column and commit them on their branch (do not commit unless the dev as
   Not test reasons and causes, evidence of a few OK cases; a report with NG / Pending is deployable — the fix plan says
   what happens next):
   - publish → `uv run PLUGIN/scripts/status.py run $RUN reviewed`, then `/dev2-workflow:report-deploy` — this answer is
-    its publish OK (Cloudflare, VFA account, behind Access);
+    its publish OK (Cloudflare, VFA account, behind the report password);
   - reviewed, publish later → `status.py run $RUN reviewed` only;
   - not yet / something to fix → leave it; script fixes go into a re-run pass.
   A subset run is never published: ask only whether it is reviewed. Never deploy from this skill.

@@ -51,7 +51,7 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 | `/dev2-workflow:testcase-gen` | test cases in the team Excel format (stable `TC-` ids) |
 | `/dev2-workflow:testcase-audit` | independent audit vs the original spec + checklist |
 | `/dev2-workflow:test-run` | fresh local DB (dev dump or migrate) → Playwright UI/API/batch (video, trace, DB, logs) → verifier |
-| `/dev2-workflow:report-deploy` | HTML report → Excel results → Cloudflare Pages (VFA, behind Access) |
+| `/dev2-workflow:report-deploy` | HTML report → Excel results → Cloudflare Pages (VFA, behind Basic Auth) |
 | `/dev2-workflow:spec-diff` | new spec version → changed items, impacted cases, new questions |
 | `/dev2-workflow:spec-to-code` | spec change → plan (`--plan`: approve it first; any open question always stops to ask) → app code on your branch → independent spec review → unit tests + the affected test cases → PR description (uncommitted) |
 | `/dev2-workflow:golden-check` | plugin regression: freeze a feature + a trusted manual test case sheet once, then re-run testcase-gen + audit after prompt changes and compare matched / missed / extra with the last run |
@@ -77,17 +77,34 @@ Checkpoints (the flow stops and waits for you): screenshots of spec visuals · c
 **latest dev DB dump** (or a fresh migrate) · local report preview before deploy · any extra checkpoint in the project's
 `qa/profile.md` (e.g. a stub URL for an external auth service).
 
-## Cloudflare Access setup (once per Pages project, manual)
+## Report password (Basic Auth)
 
 One Pages project per client project (`cloudflare.pages_project`, e.g. `qa-report-robo-batch`); every run of every feature
-deploys as a branch inside it: `https://<feature>-<run>.<project>.pages.dev`.
+deploys as a branch inside it: `https://<feature>-<run>.<project>.pages.dev`. Reports are protected by HTTP Basic Auth
+(no Zero Trust / Access needed): `scripts/pages/functions/_middleware.js` is uploaded with every deploy and asks for a
+user and password on every URL of the project — the production URL, every run/preview URL, and every image, video and
+trace. Without the Pages secrets `REPORT_USER` / `REPORT_PASSWORD` it lets nobody in.
 
+**Set the password (once per project, per dev who deploys):** one line `user:password` in a file outside any repo:
 
-1. Zero Trust → Access → Applications → **Add** → Self-hosted.
-2. Domains: `<project>.pages.dev` **and** `*.<project>.pages.dev` (preview URLs — every run is a preview).
-3. Policy: Allow · Include · *Emails ending in* `@vitalify.asia`. Login: one-time PIN (and/or Google).
-4. Deploy once, then open the run URL in a private window: it must show the Access login.
-   `deploy.sh` checks this automatically and refuses (exit 3) if the page is public.
+```bash
+mkdir -p ~/.dev2-workflow/report-auth && chmod 700 ~/.dev2-workflow/report-auth
+```
+
+```bash
+(umask 077; read -rsp 'user:password: ' a && printf '%s\n' "$a" > ~/.dev2-workflow/report-auth/qa-report-robo-batch)
+```
+
+(or export `REPORT_AUTH=user:password` for one run). `deploy.sh` sets both secrets for production and preview before
+each deploy, deploys an empty placeholder to `access-check`, and refuses (exit 3) unless it gets 401 without the
+password and 200 with it; then it checks the report URL the same way. The password is never printed.
+
+**Share it** with the people who read reports through a password manager or a direct message — never with the report
+link in the same message, never in a ticket, chat channel or repo. Devs who deploy need the same file.
+
+**Rotate it** (someone left, the password leaked): write the new `user:password` to the file and deploy again. Pages
+binds secrets per deployment, so older run URLs keep the old password until re-published (`report-deploy` on that run)
+or deleted in the Pages dashboard.
 
 VFA account id: `68ade6e915535e84a24015c51b90317b`. Never reuse existing Workers in that account.
 
@@ -106,7 +123,7 @@ tests/                one runnable check per script
 ## Develop
 
 ```bash
-for t in tests/test_*.py; do uv run -q --with openpyxl python -W ignore "$t"; done; bash tests/test_deploy.sh
+for t in tests/test_*.py; do uv run -q --with openpyxl python -W ignore "$t"; done; bash tests/test_deploy.sh; node tests/test_report_auth.mjs
 ```
 
 Plugin regression eval (after changing any skill prompt): `/dev2-workflow:golden-check run` in a project with a frozen golden

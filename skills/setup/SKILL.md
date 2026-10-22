@@ -50,7 +50,7 @@ rule slowed setup down.
 - Test accounts / how to obtain valid credentials or tokens **locally** (never production credentials; never staging).
 - Anything external the app calls that needs a dummy/stub (lambda URLs, payment, SMS…).
 - Cloudflare Pages project name (default `qa-report-<project-slug>`) — **one per client project**, shared by every feature
-  and run (each run deploys as a branch inside it), so Access is set up once; VFA account id is `68ade6e915535e84a24015c51b90317b`
+  and run (each run deploys as a branch inside it), so one report password covers them all; VFA account id is `68ade6e915535e84a24015c51b90317b`
   unless the dev says otherwise.
 - Test case Excel template: plugin default (`templates/Testcase_template.xlsx`, VFA team layout) or the client's/project's
   own file. Own file → inspect it and write `qa/testcase-layout.json` (shape: `uv run PLUGIN/scripts/tc_xlsx.py layout`):
@@ -169,7 +169,7 @@ rule slowed setup down.
 - Batch/API projects: a smoke spec that triggers one batch/endpoint end to end (`specs/_smoke/`), and passes.
 - `git status --short` of every repo is unchanged from step 1, except the new untracked `tests/e2e-playwright/` in `tests.repo`.
   Tell the dev to review and commit `tests/e2e-playwright/` (never commit for them unless asked).
-- Tell the dev: what was generated, what is still empty in `.env`, Cloudflare Access must be set up once (README), and
+- Tell the dev: what was generated, what is still empty in `.env`, the report password must be set once (README "Report password (Basic Auth)"), and
   next step `/dev2-workflow:spec-analyze` (or `/dev2-workflow:qa-flow <feature>`).
 
 ## 5. Optional: share as a profile
