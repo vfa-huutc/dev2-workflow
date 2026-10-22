@@ -210,8 +210,12 @@ def main():
         raise AssertionError("renumbering import must be refused")
     except ValueError as e:
         assert "--renumber" in str(e), e
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         tc_xlsx.import_sheet(d / "team.xlsx", d / "work.xlsx", "TC", "buy", tc_xlsx.DEFAULT_LAYOUT, renumber=True)
+    renumbered = {c["id"]: c for c in json.loads(out.getvalue())["cases"]}
+    assert [k for k, c in renumbered.items() if not c["obsolete"]] == ["TC-buy-0004", "TC-buy-0005", "TC-buy-0006"], renumbered  # old numbers never reused
+    assert all(renumbered[k]["obsolete"] for k in ("TC-buy-0001", "TC-buy-0002", "TC-buy-0003")) and "deleted (not struck)" in err.getvalue()
 
     # write never lands on a hand-written row below the last id; the OBSOLETE flag never leaks into the trace
     wk = openpyxl.load_workbook(d / "Testcase_x.xlsx"); ws = wk["Testcase_Buy"]
@@ -223,6 +227,11 @@ def main():
     assert ws[f"D{nxt}"].value == "TEAM ROW" and ws[f"Y{nxt + 1}"].value == "TC-buy-0009", (ws[f"D{nxt}"].value, ws[f"Y{nxt + 1}"].value)
     back = {c["id"]: c for c in json.loads(run("read", str(d / "Testcase_x.xlsx"), "--sheet", "Testcase_Buy"))["cases"]}
     assert back["TC-buy-0009"]["obsolete"] and back["TC-buy-0009"]["trace"] == "S-1" and back["TC-buy-0009"]["kind"] == "edge", back["TC-buy-0009"]
+    cases["cases"].append({"id": "TC-buy-0010", "small": "kind in trace", "expected": ["x"], "trace": "[boundary] S-1"})
+    (d / "c.json").write_text(json.dumps(cases)); run("write", str(d / "c.json"), str(d / "Testcase_x.xlsx"))
+    ws = openpyxl.load_workbook(d / "Testcase_x.xlsx")["Testcase_Buy"]
+    assert ws[f"AF{nxt + 2}"].value == "[boundary] S-1", ws[f"AF{nxt + 2}"].value  # a kind embedded in the trace survives write
+    assert tc_xlsx.split_trace("OBSOLETE_FLOW S-01-01") == (False, None, "OBSOLETE_FLOW S-01-01")
     (d / "c2.json").write_text(json.dumps({"sheet": "Testcase_Buy", "cases": list(back.values())}))
     run("write", str(d / "c2.json"), str(d / "Testcase_x.xlsx"))
     back2 = {c["id"]: c for c in json.loads(run("read", str(d / "Testcase_x.xlsx"), "--sheet", "Testcase_Buy"))["cases"]}
@@ -266,12 +275,9 @@ def main():
             raise AssertionError(bad)
         except ValueError as e:
             assert "selects no case rows" in str(e), e
-    # metadata chunks saved by another editor as 0.0 still load
-    wk = openpyxl.load_workbook(d / "t-work2.xlsx"); ms = wk[tc_xlsx.META_SHEET]
-    for r in range(3, ms.max_row + 1):
-        ms.cell(r, 4).value = float(ms.cell(r, 4).value)
-    wk.save(d / "t-float.xlsx")
-    assert ("case", "T", "TC-t-0002") in tc_xlsx.load_metadata(openpyxl.load_workbook(d / "t-float.xlsx"))
+    # metadata is a sidecar next to the working copy; the workbook itself carries no hidden sheet
+    assert tc_xlsx.META_SHEET not in openpyxl.load_workbook(d / "t-work2.xlsx").sheetnames
+    assert ("case", "T", "TC-t-0002") in tc_xlsx.load_metadata(d / "t-work2.xlsx")
     print("ok")
 
 

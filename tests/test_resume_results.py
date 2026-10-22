@@ -338,6 +338,26 @@ class ResumeResultsTests(JourneyFixture):
         self.assertEqual(self.flow.resume()['next_action'], 'review_results')
         self.assertEqual(self.flow.plan('affected')['selected'], ['TC-mock-0001', 'TC-mock-0002'])
 
+    def test_retired_run_keeps_its_failure_visible(self):
+        import task_lifecycle as lifecycle
+        self.prepare(); run = self.run_mock(failed=('TC-mock-0001',))
+        self.flow.retire_run(run, 'qa', 'Environment was wrong')
+        current = self.current()
+        self.assertEqual((current['TC-mock-0001']['status'], current['TC-mock-0001'].get('retest_required')), ('NG', True))
+        with self.assertRaisesRegex(ValueError, 'Cannot override an automated NG'): self.manual('TC-mock-0001')
+
+    def test_legacy_schema1_verdicts_apply_unbound_and_never_record(self):
+        self.prepare(); run = self.run_mock(confirmed=False, record=False)
+        atomic_write_json(run / 'legacy-verdicts.json', {'cases': [{'id': 'TC-mock-0001', 'verdict': 'confirmed', 'reason': 'Looked at the evidence'},
+                                                                   {'id': 'TC-mock-0002', 'verdict': 'confirmed', 'reason': 'Looked at the evidence'}]})
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_results.verdicts(run, run / 'legacy-verdicts.json')
+        result = json.loads((run / 'results.json').read_text())
+        self.assertEqual([c['status'] for c in result['cases']], ['OK', 'OK'])
+        self.assertTrue(all(c['verification']['unbound'] for c in result['cases']))
+        self.assertEqual(result['verifier']['unbound'], 2)
+        with self.assertRaisesRegex(ValueError, 'Legacy schema-1 verdicts'): self.flow.record_run(run)
+
     def test_malformed_results_file_needs_reconciliation_not_a_crash(self):
         self.prepare(); run = self.run_mock()
         for text in ('null', '[]', '"x"', '{"cases": null}', '{"cases": [1]}'):

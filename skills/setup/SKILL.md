@@ -1,32 +1,24 @@
 ---
 name: setup
-description: Initialize an explicit local task workspace and goal, documents-only by default. Opt into existing or managed local runtime capabilities only when requested. Use when the user says setup / init dev2-workflow.
+description: Set up dev2-workflow for the project repo it is run in - inspects the codebase, asks the dev only what the code can't answer (every item covered; values taken from the code, one confirmation table), and generates dev2-workflow.config.json, qa/profile.md, auth/DB helpers, local DB compose and the common-case checklist. Run once per project (re-run to update). Engine tracking (task.json per feature) is opt-in with --engine; a documents-only task is an option, not the default. Use when the user says setup / init dev2-workflow for this project.
 ---
 
 # setup
 
 Read `PLUGIN/docs/conventions.md` first (PLUGIN = two directories above this skill's base directory).
-Read `PLUGIN/docs/local-workflow.md` for the engine commands. Resolve only missing decisions: explicit TASK path, feature,
-goal (`analyze | cases | verify | change`), and mode (default `documents-only`). Show one short summary with editable
-defaults; do not repeat questions already answered in this session.
+Run it from a project repo. WS = the workspace outside git (see conventions; default `<repo parent>/dev2-workspace/<repo-name>/`,
+confirm with the dev). The only repo write is the Playwright package `<tests.repo>/tests/e2e-playwright/` (see `PLUGIN/docs/tests-in-repo.md`). Re-running is safe: show a diff and ask before overwriting any file.
+Record `git status --short` of every repo involved now; it must be the same at the end of setup.
 
-**Documents-only:** `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK init <feature> --goal <goal>`.
-If already initialized, use `resume`; never overwrite task state. This mode needs no project source, DB, app, browser,
-global project registry, installation or login. Prepare only requested documents and local artifacts, then return the
-engine's next action. Plugin scripts run with `uv run`: the first run of one fetches its declared Python dependency
+**Engine tracking (opt-in).** `setup --engine`, or `engine: true` in the config, puts every feature under the task
+engine (`PLUGIN/docs/local-workflow.md`): per feature `uv run PLUGIN/scripts/workflow_cli.py --workspace WS/qa/<feature>
+init <feature> --goal <analyze|cases|verify|change>` (default mode `managed-local`, the runtime this setup prepares);
+`status.py next` then routes from the engine's revision-bound records. Without it the flow runs on `status.json` alone,
+exactly as before. **Documents-only** is an option of that engine (`init … --mode documents-only`: spec, questions,
+cases, audit and local exports with no DB / app / browser), never the default. Already initialized → `resume`; never
+overwrite task state. Plugin scripts run with `uv run`: the first run of one fetches its declared Python dependency
 (openpyxl) into uv's cache — one-time, needs network — and nothing is installed into the project; on a machine that
 must stay offline, warm the cache once, then use `uv run --offline …`.
-
-**Runtime opt-in:** `attach-existing-local` records capabilities for an already prepared local runner;
-`managed-local` uses the legacy integration sections below only for explicitly authorized resources/actions.
-Selecting either mode does not authorize dependency installation, login, DB reset, service startup or unrelated source
-access. The core records state and evidence; it does not perform those operations. Ask only for missing capability or
-permission when that action becomes necessary. Keep documents-only work available while runtime is blocked.
-
-For that optional legacy integration, WS stays outside git (default `<repo parent>/dev2-workspace/<repo-name>/`).
-The only repo write is the Playwright package `<tests.repo>/tests/e2e-playwright/` (see `PLUGIN/docs/tests-in-repo.md`).
-Re-running shows a diff before any overwrite; existing authorization governs the decision.
-Record `git status --short` of every repo involved now; it must be the same at the end of setup.
 
 ## 1. Inspect (read-only, report findings before asking anything)
 Start with **one** command over every repo involved — it answers most of the list below in seconds:
@@ -51,12 +43,14 @@ Look across the current repo and sibling repos the dev names (FE/BE often live i
 - **Existing manual test cases / specs** in the repo or paths the dev gives (for the checklist and the Excel template).
 - **Known profile**: if it matches a `PLUGIN/profiles/<name>/profile.md` (same auth/entry mechanism, bridge, error conventions), propose that profile.
 
-**Only needed capabilities.** The following checklist applies to the opted-in runtime; skip irrelevant DB/browser/batch
-items with an explicit reason. Do not require the whole stack for a document task. Reuse authorized known values first.
+**One mode: complete and fast.** Setup always covers every item below and every file in step 3 — nothing is skipped —
+but it does not ask what it can work out: each item gets the value found in step 1, else the recommended default.
 Ask only what the code cannot answer at all (local DB source, client language when no client file exists), in as few prompts as possible
 (up to 4 questions per prompt). Then show **one** table of every decided value with where it came from (file:line or
-"default") and let the dev correct any of them in a single reply before generating. User/repository check requirements
-still apply; do not suggest a blanket exemption merely because this plugin generated the files.
+"default") and let the dev correct any of them in a single reply before generating. The dev's code-change rules do not
+apply to setup's files — see conventions, "User rules written for code changes"; offer the CLAUDE.md note once if such a
+rule slowed setup down. A project that only needs documents (no app to run) skips the DB/browser/batch items with an
+explicit reason and uses the engine's documents-only mode.
 
 ## 2. Items to decide (from the code first; ask only the unanswerable ones)
 - Project display name (Cover sheet), and which repos are FE / BE.
@@ -116,7 +110,7 @@ still apply; do not suggest a blanket exemption merely because this plugin gener
 - Cloud services the app calls (S3, SES, Secrets Manager, queues…): run them in LocalStack (pinned image) and point the SDK at it
   via `AWS_ENDPOINT_URL*` env (no code change); seed buckets/identities/secrets in a `WS/qa/db/*-init` script.
 - `dev2-workflow.config.json` — start from `PLUGIN/templates/project/dev2-workflow.config.json` (a known profile's own config if it has one):
-  `project, profile, language{client, docs}, spec_hints, repos, start_apps{<name>{repo, env, cmd, port, health, restore[], clock, node}},
+  `project, profile, engine (true = task engine per feature, default false), language{client, docs}, spec_hints, repos, start_apps{<name>{repo, env, cmd, port, health, restore[], clock, node}},
   app_url, health_urls, browser{device, viewport, user_agent, locale, timezone}, db{type, source, compose, container, name,
   restore | migrate, app_env, config_module, node, dump_hint, max_age_days}, tests{repo, dir}, testcase_template, testcase_layout, testcase_reference, batch{run, input_dir, output_dir, logs} | null,
   cloudflare{account_id, pages_project}, profile_settings{}`.

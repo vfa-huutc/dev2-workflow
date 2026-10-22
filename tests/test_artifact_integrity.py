@@ -133,7 +133,8 @@ def test_cases(d):
     wb = openpyxl.load_workbook(out)
     assert wb["Cases"]["G2"].value == "Human QA" and wb["Cases"]["H2"].value == "Passed"
     assert "STALE" in wb["Cases"]["H2"].comment.text and wb["Cases"]["K1"].value == "CLIENT CONTENT"
-    meta = tc_xlsx.load_metadata(wb)[("case", "Cases", c["id"])]
+    assert tc_xlsx.META_SHEET not in wb.sheetnames and tc_xlsx.sidecar(out).exists()  # metadata never ships inside the deliverable
+    meta = tc_xlsx.load_metadata(out)[("case", "Cases", c["id"])]
     assert meta["stale_rounds"] == ["1"] and meta["history"][0]["revision"] == old_revision
     assert meta["history"][0]["results"]["1"]["tester"] == "Human QA"
     assert meta["history"][0]["case"]["expected"] == ["accepted"]
@@ -141,7 +142,7 @@ def test_cases(d):
     put(results, {"cases": [{"id": c["id"], "status": "OK", "case_revision": case_revision(c)}]})
     _, summary = quiet(tc_xlsx.results, results, out, "Cases", "1", "2026-10-22", layout)
     assert json.loads(summary)["skipped_human"] == [c["id"]]
-    assert tc_xlsx.load_metadata(openpyxl.load_workbook(out))[("case", "Cases", c["id"])]["stale_rounds"] == ["1"]
+    assert tc_xlsx.load_metadata(out)[("case", "Cases", c["id"])]["stale_rounds"] == ["1"]
     # On an Auto-owned round, an old or missing revision cannot clear staleness.
     wb = openpyxl.load_workbook(out); wb["Cases"]["G2"] = "Auto"; wb.save(out)
     for revision in (None, old_revision):
@@ -152,7 +153,7 @@ def test_cases(d):
     quiet(tc_xlsx.results, results, out, "Cases", "1", "2026-10-22", layout)
     wb = openpyxl.load_workbook(out)
     assert wb["Cases"]["H2"].value == "Failed" and wb["Cases"]["H2"].comment is None
-    assert tc_xlsx.load_metadata(wb)[("case", "Cases", c["id"])]["stale_rounds"] == []
+    assert tc_xlsx.load_metadata(out)[("case", "Cases", c["id"])]["stale_rounds"] == []
     _, exported = quiet(tc_xlsx.read, out, "Cases", layout)
     assert json.loads(exported)["cases"][0]["artifact_metadata"]["revision"] == case_revision(c)
 
@@ -170,28 +171,37 @@ def test_cases(d):
     put(source, {"cases": []})
     assert quiet(tc_xlsx.coverage, source)[0] == 1
 
-    # Client metadata-sheet collision is rejected before any overwrite.
+    # A client sheet that happens to be named like the old metadata sheet is client data: left alone, never parsed.
     wb = openpyxl.load_workbook(d / "template.xlsx"); wb.create_sheet("_dev2_meta")["A1"] = "client notes"
     wb.save(d / "collision.xlsx")
     put(source, {"sheet": "Cases", "cases": [c]})
-    fails(tc_xlsx.write, source, d / "collision-out.xlsx", d / "collision.xlsx", layout, None)
-    assert not (d / "collision-out.xlsx").exists()
-    # A legacy filled workbook has no trustworthy result revision; preserve its
+    quiet(tc_xlsx.write, source, d / "collision-out.xlsx", d / "collision.xlsx", layout, None)
+    assert openpyxl.load_workbook(d / "collision-out.xlsx")["_dev2_meta"]["A1"].value == "client notes"
+    # A legacy filled workbook (no sidecar) has no trustworthy result revision; preserve its
     # human cells, retain a snapshot and mark that result unverified on adoption.
     legacy = d / "legacy.xlsx"
     wb = openpyxl.load_workbook(out)
-    del wb[tc_xlsx.META_SHEET]
     wb["Cases"]["G2"] = "Legacy QA"; wb["Cases"]["H2"] = "Passed"; wb.save(legacy)
+    assert not tc_xlsx.sidecar(legacy).exists()
     quiet(tc_xlsx.write, source, legacy, d / "template.xlsx", layout, None)
     wb = openpyxl.load_workbook(legacy)
-    meta = tc_xlsx.load_metadata(wb)[("case", "Cases", c["id"])]
+    meta = tc_xlsx.load_metadata(legacy)[("case", "Cases", c["id"])]
     assert meta["stale_rounds"] == ["1"] and meta["history"][0]["reason"] == "unverified_legacy"
     assert wb["Cases"]["G2"].value == "Legacy QA" and wb["Cases"]["H2"].value == "Passed"
-    # Long answer/result history must not be truncated at Excel's per-cell limit.
+    # A workbook from an earlier build carried the metadata in a hidden sheet: read once, dropped on the next save.
+    old_style = d / "old-style.xlsx"
+    wb = openpyxl.load_workbook(out); ms = wb.create_sheet(tc_xlsx.META_SHEET); ms["A1"] = tc_xlsx.META_MARKER
+    ms.append(["kind", "sheet", "id", "part", "json"])
+    ms.append(["case", "Cases", c["id"], 0, json.dumps({**meta, "history": [{"note": "from the hidden sheet"}]})]); wb.save(old_style)
+    assert tc_xlsx.load_metadata(old_style)[("case", "Cases", c["id"])]["history"][-1]["note"] == "from the hidden sheet"
+    quiet(tc_xlsx.write, source, old_style, d / "template.xlsx", layout, None)
+    assert tc_xlsx.META_SHEET not in openpyxl.load_workbook(old_style).sheetnames and tc_xlsx.sidecar(old_style).exists()
+    assert tc_xlsx.load_metadata(old_style)[("case", "Cases", c["id"])]["history"][0]["note"] == "from the hidden sheet"
+    # Long answer/result history is not bound by Excel's per-cell limit.
     meta["history"].append({"note": "history " * 10000})
-    metadata = tc_xlsx.load_metadata(wb); metadata[("case", "Cases", c["id"])] = meta
-    tc_xlsx.save_metadata(wb, metadata); tc_xlsx.save_workbook(wb, legacy)
-    assert tc_xlsx.load_metadata(openpyxl.load_workbook(legacy))[("case", "Cases", c["id"])]["history"][-1]["note"] == "history " * 10000
+    metadata = tc_xlsx.load_metadata(legacy); metadata[("case", "Cases", c["id"])] = meta
+    tc_xlsx.save_metadata(legacy, metadata)
+    assert tc_xlsx.load_metadata(legacy)[("case", "Cases", c["id"])]["history"][-1]["note"] == "history " * 10000
 
 
 def test_qa(d):

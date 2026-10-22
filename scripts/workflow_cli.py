@@ -15,9 +15,9 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--workspace', required=True)
     sub = p.add_subparsers(dest='command', required=True)
-    q = sub.add_parser('init'); q.add_argument('feature'); q.add_argument('--mode', default='documents-only'); q.add_argument('--goal', default='cases'); q.add_argument('--config')
+    q = sub.add_parser('init'); q.add_argument('feature'); q.add_argument('--mode', default='managed-local'); q.add_argument('--goal', default='cases'); q.add_argument('--config')
     sub.add_parser('resume'); sub.add_parser('finalize')
-    q = sub.add_parser('ingest'); q.add_argument('kind'); q.add_argument('input')
+    q = sub.add_parser('ingest'); q.add_argument('kind'); q.add_argument('input'); q.add_argument('--finalize', action='store_true', help='finalize right after a changed ingest (one step per case edit)')
     q = sub.add_parser('reconcile'); q.add_argument('input'); q.add_argument('--actor', required=True)
     q = sub.add_parser('retire-question'); q.add_argument('question'); q.add_argument('--actor', required=True); q.add_argument('--reason', required=True); q.add_argument('--revision', required=True); q.add_argument('--superseded-by')
     q = sub.add_parser('reinstate-question'); q.add_argument('question'); q.add_argument('--actor', required=True); q.add_argument('--reason', required=True); q.add_argument('--revision', required=True)
@@ -40,7 +40,9 @@ def main(argv=None):
         if a.command == 'init': result = f.init(a.feature, a.mode, a.goal, read_json(a.config) if a.config else None)
         elif a.command == 'resume': result = f.resume()
         elif a.command == 'finalize': result = f.finalize()
-        elif a.command == 'ingest': result = f.ingest(a.kind, read_json(a.input))
+        elif a.command == 'ingest':
+            result = f.ingest(a.kind, read_json(a.input))
+            if a.finalize and result.get('changed'): result = {**result, 'finalized': f.finalize(), 'resume': f.resume()}
         elif a.command == 'reconcile': result = f.reconcile(read_json(a.input)['decisions'], a.actor)
         elif a.command == 'retire-question': result = f.retire_question(a.question, a.actor, a.reason, a.revision, a.superseded_by)
         elif a.command == 'reinstate-question': result = f.reinstate_question(a.question, a.actor, a.reason, a.revision)

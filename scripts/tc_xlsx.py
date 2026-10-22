@@ -69,17 +69,43 @@ LABELS = {  # header labels for relabel; a multi-language header joins them with
 AUTO = "Auto"
 KINDS = ("happy", "edge", "boundary", "negative")
 SPEC_ID = re.compile(r"\bS-\d+-\d+\b")
-META_SHEET = "_dev2_meta"
+META_SHEET = "_dev2_meta"  # written by earlier builds only; read once, dropped on the next save
 META_MARKER = "dev2-workflow artifact metadata v1"
 
 
-def load_metadata(wb):
-    """Metadata travels with the workbook without consuming client-defined columns."""
-    if META_SHEET not in wb.sheetnames:
-        return {}
+def sidecar(path):
+    """Revision metadata lives next to the workbook in the workspace, never inside a file a client receives."""
+    path = Path(path)
+    return path.with_name(path.name + ".dev2-meta.json")
+
+
+def load_metadata(path, wb=None):
+    """{(kind, sheet, id): value} from the sidecar; a workbook from an earlier build still carries a hidden sheet."""
+    p = sidecar(path)
+    if p.exists():
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("marker") != META_MARKER or not isinstance(data.get("entries"), list):
+            raise ValueError(f"{p}: not a dev2-workflow metadata sidecar")
+        return {(e["kind"], e["sheet"], e["id"]): e["value"] for e in data["entries"]}
+    if wb is None and Path(path).exists():
+        wb = openpyxl.load_workbook(path, read_only=True)
+    return sheet_metadata(wb) if wb is not None else {}
+
+
+def save_metadata(path, metadata):
+    entries = [{"kind": k, "sheet": s, "id": i, "value": v} for (k, s, i), v in sorted(metadata.items())]
+    p = sidecar(path)
+    with tempfile.NamedTemporaryFile("w", dir=p.parent, suffix=".json", delete=False, encoding="utf-8") as f:
+        json.dump({"marker": META_MARKER, "entries": entries}, f, ensure_ascii=False, indent=1, default=str)
+        tmp = Path(f.name)
+    os.replace(tmp, p)
+
+
+def sheet_metadata(wb):
+    """Metadata of a workbook written by an earlier build (hidden sheet); migrated to the sidecar on the next save."""
+    if META_SHEET not in wb.sheetnames or wb[META_SHEET]["A1"].value != META_MARKER:
+        return {}  # absent, or a client sheet that happens to share the name: not ours
     ws = wb[META_SHEET]
-    if ws["A1"].value != META_MARKER:
-        raise ValueError(f"reserved sheet {META_SHEET} already contains client data")
     chunks = {}
     for kind, sheet, key, part, payload in ws.iter_rows(min_row=3, max_col=5, values_only=True):
         if kind is None:
@@ -99,21 +125,9 @@ def load_metadata(wb):
     return out
 
 
-def save_metadata(wb, metadata):
-    load_metadata(wb)  # reject a reserved-sheet collision before replacing anything
-    if META_SHEET in wb.sheetnames:
-        del wb[META_SHEET]
-    ws = wb.create_sheet(META_SHEET)
-    ws["A1"] = META_MARKER
-    ws.append(["kind", "sheet", "id", "part", "json"])
-    for (kind, sheet, key), value in sorted(metadata.items()):
-        payload = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-        for part, start in enumerate(range(0, len(payload), 30000)):
-            ws.append([kind, sheet, key, part, payload[start:start + 30000]])
-    ws.sheet_state = "hidden"
-
-
 def save_workbook(wb, path):
+    if META_SHEET in wb.sheetnames and wb[META_SHEET]["A1"].value == META_MARKER:
+        del wb[META_SHEET]  # the sidecar holds it now
     path = Path(path)
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".xlsx", delete=False) as f:
         tmp = Path(f.name)
@@ -164,8 +178,8 @@ def case_meta(metadata, key, c, existing_results):
 def split_trace(text):
     """Trace cell -> (obsolete, kind, trace). The OBSOLETE prefix is a flag, never part of the trace."""
     text = str(text or "")
-    obsolete = text.startswith("OBSOLETE")
-    text = re.sub(r"^(?:OBSOLETE;?\s*)+", "", text)
+    obsolete = bool(re.match(r"OBSOLETE(?:;|\s|$)", text))
+    text = re.sub(r"^(?:OBSOLETE(?:;|\s|$)\s*)+", "", text)
     m = re.match(r"\[(\w+)\] ?(.*)", text, re.S)
     return obsolete, (m[1] if m else None), (m[2] if m else text)
 
@@ -219,7 +233,7 @@ def write(cases_path, out, template, L, project):
     validate_cases(spec, require_expected=False)
     sheet = spec["sheet"][:31]
     wb = openpyxl.load_workbook(out if Path(out).exists() else template, rich_text=True)  # keep the team's struck runs
-    metadata = load_metadata(wb)
+    metadata = load_metadata(out, wb)
     cov = L.get("cover")
     if project and cov and cov["sheet"] in wb.sheetnames:
         ws = wb[cov["sheet"]]
@@ -253,13 +267,14 @@ def write(cases_path, out, template, L, project):
                 v = "\n".join(x if x.startswith("- ") else f"- {x}" for x in v)
             ws[f"{col}{r}"] = v
         if L.get("trace_col"):
-            kind = f"[{c['kind']}] " if c.get("kind") else ""
-            ws[f"{L['trace_col']}{r}"] = ("OBSOLETE; " if c.get("obsolete") else "") + kind + split_trace(c.get("trace", ""))[2]
+            _, embedded, trace = split_trace(c.get("trace", ""))
+            kind = c.get("kind") or embedded
+            ws[f"{L['trace_col']}{r}"] = ("OBSOLETE; " if c.get("obsolete") else "") + (f"[{kind}] " if kind else "") + trace
         for rnd, cols in L["rounds"].items():
             stale_comment(ws[f"{cols[2]}{r}"], str(rnd) in meta["stale_rounds"])
     fix_summary(ws, L, max(nxt - 1, first))
-    save_metadata(wb, metadata)
     save_workbook(wb, out)
+    save_metadata(out, metadata)
     print(f"{sheet}: {len(spec['cases'])} cases -> {Path(out).resolve()}")
 
 
@@ -267,7 +282,7 @@ def results(results_path, out, sheet, rnd, date, L):
     res = json.loads(Path(results_path).read_text())["cases"]
     validate_cases({"cases": res}, require_expected=False)
     wb = openpyxl.load_workbook(out, rich_text=True)  # keep the team's struck runs
-    metadata = load_metadata(wb)
+    metadata = load_metadata(out, wb)
     ws = wb[sheet]
     rows = id_rows(ws, L)
     dcol, tcol, rcol, ncol = L["rounds"][str(rnd)]
@@ -309,8 +324,8 @@ def results(results_path, out, sheet, rnd, date, L):
                 stale_comment(ws[f"{rcol}{r}"], False)
             meta.setdefault("round_revisions", {})[str(rnd)] = supplied_revision
         written += 1
-    save_metadata(wb, metadata)
     save_workbook(wb, out)
+    save_metadata(out, metadata)
     summary = {"written": written, "skipped_human": skipped, "missing_id": missing, "file": str(Path(out).resolve())}
     if rejected:
         summary["rejected_revision"] = rejected
@@ -319,7 +334,7 @@ def results(results_path, out, sheet, rnd, date, L):
 
 def read(path, sheet, L):
     wb = openpyxl.load_workbook(path, data_only=True)
-    metadata = load_metadata(wb)
+    metadata = load_metadata(path, wb)
     ws = wb[sheet]
     id_rows(ws, L)
     out = []
@@ -426,7 +441,8 @@ def import_sheet(src, out, sheet, feature, L, rows=None, renumber=False):
         if previous and not src_ids and not renumber:
             raise ValueError(f"{src} carries no {feature} ids while the working copy {out} does: import from the working copy "
                              f"(ids live there), or pass --renumber to start a new id sequence")
-    n, cases, notes = max((int(mine.match(k)[1]) for k in src_ids), default=0), [], {"garbage_ids": [], "formula_cells": []}
+    n = max((int(mine.match(k)[1]) for k in {*src_ids, *previous}), default=0)  # --renumber never reuses a number the working copy had
+    cases, notes = [], {"garbage_ids": [], "formula_cells": []}
     for f in found:
         r = f["row"]
         tc = plain(ws[f"{idc}{r}"].value)
@@ -473,12 +489,12 @@ def import_sheet(src, out, sheet, feature, L, rows=None, renumber=False):
             if not ws[f"{cols[k]}{f['row']}"].value:
                 ws[f"{cols[k]}{f['row']}"] = f[k]
     ws.column_dimensions[idc].hidden = True
-    metadata = load_metadata(wb)  # results written later need the revision each row was imported with
+    metadata = load_metadata(src, wb)  # results written later need the revision each row was imported with
     for c in cases:
         r = ids_in(ws).get(c["id"])
         case_meta(metadata, ("case", sheet, c["id"]), c, round_values(ws, r, L) if r is not None else {})
-    save_metadata(wb, metadata)
     save_workbook(wb, out)
+    save_metadata(out, metadata)
     json.dump({"sheet": sheet, "cases": cases}, sys.stdout, ensure_ascii=False, indent=1)
     hidden = [f["row"] for f in found if f["hidden"]]
     partly = {str(f["row"]): f["partly_struck"] for f in found if f["partly_struck"]}

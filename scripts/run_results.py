@@ -417,7 +417,7 @@ def verdicts(run_dir, verdicts_paths):
     except OSError as exc:
         raise ValueError(f"cannot read verdict packet: {exc}") from exc
     eligible = {c["id"]: c for c in res["cases"] if c["execution_status"] in SUCCESS}
-    by_id, conflicts = {}, []
+    by_id, conflicts, legacy_packets = {}, [], []
     for path in paths:
         try:
             text = safe_path(path).read_text()
@@ -426,9 +426,14 @@ def verdicts(run_dir, verdicts_paths):
             raise ValueError(f"{path}: not a verdict packet ({exc})") from exc
         if not isinstance(data, dict) or not isinstance(data.get("cases"), list):
             raise ValueError(f"{path}: verdict cases must be an array")
-        for key in ("schema_version", "run_id", "run_revision"):
+        # A schema-1 packet (legacy flow, before revisions existed) names no run/case revision: it is applied to the
+        # revision current now and marked unbound; the task engine never records an unbound verification.
+        legacy = data.get("schema_version") in (None, 1) and "run_revision" not in data
+        for key in () if legacy else ("schema_version", "run_id", "run_revision"):
             if data.get(key) != res.get(key):
                 raise ValueError(f"{path}: verdict {key} mismatch; request verification for the current run revision")
+        if legacy:
+            legacy_packets.append(str(Path(path).resolve()))
         seen = set()
         for v in data["cases"]:
             if not isinstance(v, dict) or not isinstance(v.get("id"), str):
@@ -438,7 +443,7 @@ def verdicts(run_dir, verdicts_paths):
                 raise ValueError(f"{path}: duplicate, unknown or non-successful verdict case: {tc}")
             seen.add(tc)
             c = eligible[tc]
-            if any(v.get(key) != c[key] for key in ("case_revision", "result_revision")):
+            if not legacy and any(v.get(key) != c[key] for key in ("case_revision", "result_revision")):
                 raise ValueError(f"{path}: {tc}: stale verdict case/result revision")
             if v.get("verdict") not in ("confirmed", "unconfirmed") or not isinstance(v.get("reason"), str):
                 raise ValueError(f"{path}: {tc}: invalid verdict or reason")
@@ -446,7 +451,7 @@ def verdicts(run_dir, verdicts_paths):
             final = [e for e in c["evidence"] if e.get("attempt") == "final" and e.get("file")]
             if v["verdict"] == "confirmed" and (not final or any(not e.get("file") for e in c["evidence"])):
                 raise ValueError(f"{tc}: cannot confirm absent evidence (no final-attempt evidence file in the report)")
-            judged = {"verdict": v["verdict"], "reason": v["reason"]}
+            judged = {"verdict": v["verdict"], "reason": v["reason"], **({"unbound": True, "schema_version": 1} if legacy else {})}
             if tc in by_id and by_id[tc][1] != judged:
                 conflicts.append(f"{tc}: {by_id[tc][0]} = {by_id[tc][1]['verdict']} / {path} = {judged['verdict']}"
                                  + ("" if by_id[tc][1]["verdict"] != judged["verdict"] else " (same verdict, different reason)"))
@@ -477,6 +482,7 @@ def verdicts(run_dir, verdicts_paths):
     files += [str(Path(p).resolve()) for p in paths if str(Path(p).resolve()) not in files]
     res["verifier"] = {"checked": sum(c["verification"].get("verdict") in ("confirmed", "unconfirmed") for c in eligible.values()),
                        "pending": sum(c["status"] == "Pending" for c in eligible.values()), "files": files, "run_revision": res["run_revision"],
+                       **({"unbound": sum(bool(c["verification"].get("unbound")) for c in eligible.values())} if legacy_packets else {}),
                        **({"previous": previous["previous"]} if same and "previous" in previous else {})}
     update_readiness(res)
     atomic_write_json(run / "results.json", res)
@@ -599,7 +605,7 @@ def report(run_dir, trace_path=None):
                              f"{evidence_html(c['id'], h['evidence'], run / 'report') if hi < len(c['history']) - 1 else ''}</li>"
                              for hi, h in enumerate(c["history"]))
             history = f"<h4>Execution history</h4><ol>{passes}</ol>"
-        verification = c.get("verification", {}).get("verdict", "not checked")
+        verification = c.get("verification", {}).get("verdict", "not checked") + (" (legacy packet, not revision-bound)" if c.get("verification", {}).get("unbound") else "")
         details.append(f"<details id='{esc(c['id'])}'{' open' if c['status'] in ('NG', 'Flaky') else ''}><summary><span class='s {cls}'>{esc(c['status'])}</span> "
                        f"{esc(c['id'])} — {esc(c['title'].removeprefix(c['id']).strip())}</summary><h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
                        + f"<p>Execution: {esc(c.get('execution_status', 'legacy'))} · Verification: {esc(verification)}</p>"

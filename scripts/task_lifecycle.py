@@ -224,10 +224,12 @@ def manual(flow, data):
 
 def verified_after_triage(state, issue, result):
     """Recovery is proven only by a selection planned after the triage, or a manual check made after it."""
+    if 'retest_from_plan' not in issue or 'triage_seq' not in issue:
+        return False  # an issue from an earlier build is migrated on the next mutation; until then nothing proves recovery
     if result.get('origin') == 'Manual':
-        return result.get('seq', 0) > issue.get('triage_seq', 0)
+        return result.get('seq', 0) > issue['triage_seq']
     plans = [p['selection_id'] for p in state['plans']]
-    return result.get('selection_id') in plans and plans.index(result['selection_id']) >= issue.get('retest_from_plan', 0)
+    return result.get('selection_id') in plans and plans.index(result['selection_id']) >= issue['retest_from_plan']
 
 
 def close_issue(flow, issue_id, actor, reason):
@@ -276,7 +278,7 @@ def retire_issue(flow, issue_id, actor, reason, revision):
         if not proofs_unchanged(flow, issue): raise ValueError('Issue/patch evidence changed')
         active = flow.active_cases(state); results = flow.latest_results(state)
         surviving = set(required_cases(issue)).intersection(active)
-        if any(results.get(k, {}).get('status') != 'OK' for k in surviving):
+        if any(results.get(k, {}).get('status') != 'OK' or not verified_after_triage(state, issue, results[k]) for k in surviving):
             raise ValueError('Surviving impacted cases still require retest before retirement')
         issue['retirement'] = {'actor': actor, 'reason': reason, 'baseline_revision': revision,
             'case_revisions': {k: case_revision(cases[k]) for k in issue['cases']},

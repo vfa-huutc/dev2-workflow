@@ -129,7 +129,7 @@ def write(src, out, langs=("ja", "en")):
     if len({q["no"] for q in qs}) != len(qs):
         raise ValueError("duplicate question ids")
     wb = openpyxl.load_workbook(out) if Path(out).exists() else new_book(langs)
-    metadata = load_metadata(wb)
+    metadata = load_metadata(out, wb)
     if SHEET not in wb.sheetnames:
         raise ValueError(f"workbook has no {SHEET!r} sheet")
     ws = wb[SHEET]
@@ -230,15 +230,18 @@ def write(src, out, langs=("ja", "en")):
             r, nxt = nxt, nxt + 1
             q.setdefault("status", "Open")
             rows[q["no"]] = r
-        written_status = meta.get("status_written", "Open")  # what the writer left; anything else is the client's
+        written_status = meta.get("status_written")  # what the writer left last time; anything else is the client's
         if retracted and not answer:
             q["status"] = "Open"
         for key in cols:
             cur = old.get(key, "")
             if key == "status":
-                human = cur not in ("", written_status)
+                # Workbooks from before status_written was recorded: Answered/Closed (or an unknown value) read as the client's.
+                human = cur != written_status if written_status else cur in ("Answered", "Closed") or cur not in ("", *CLIENT_STATUSES.split(","), "Needs reconfirmation")
                 if cur in RETIRED and not decision:
                     continue  # a retired row leaves retirement only through a reinstatement decision
+                if cur == "Closed" and not (decision or replacing or retracted) and q.get("status") != "Closed":
+                    continue  # a closed question never reopens from a stale JSON; reopening is a decision or a new answer
                 if decision:
                     value = q["status"]
                 elif meta.get("needs_reconfirmation"):
@@ -262,15 +265,15 @@ def write(src, out, langs=("ja", "en")):
                 c.alignment = Alignment(wrap_text=True, vertical="top")
         meta["answer_seen"] = cell_text(ws.cell(r, cols["answer"]).value)
         meta["answered_by_seen"] = cell_text(ws.cell(r, cols["answered_by"]).value)
-    save_metadata(wb, metadata)
     save_workbook(wb, out)
+    save_metadata(out, metadata)
     print(f"{len(qs)} questions -> {Path(out).resolve()}")
 
 
 def rows(path):
     """Workbook rows with the revision metadata applied: status and reconfirmation aware."""
     wb = openpyxl.load_workbook(path, data_only=True)
-    metadata = load_metadata(wb)
+    metadata = load_metadata(path, wb)
     if SHEET not in wb.sheetnames:
         raise ValueError(f"workbook has no {SHEET!r} sheet")
     ws = wb[SHEET]

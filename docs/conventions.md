@@ -7,9 +7,10 @@ another repo, or run a real application. Honor the user's scope and secret-file 
 
 ## Current task contract
 
-- Default mode: `documents-only`; goals: `analyze | cases | verify | change`. Runtime modes
-  `attach-existing-local | managed-local` are opt-in. A missing runtime capability blocks that action only,
-  not analysis/case generation. Do not auto-install missing packages; report the requirement.
+- The task engine is **opt-in** per project (`engine: true` in the config, `setup --engine`); without it a feature runs
+  on `status.json` alone. With it, `init --goal <analyze|cases|verify|change>` defaults to mode `managed-local` (the
+  runtime setup prepared); `--mode documents-only` is the no-app option. A missing runtime capability blocks that action
+  only, not analysis/case generation. Do not auto-install missing packages; report the requirement.
 - `TASK` is an **explicit absolute task workspace** (normally `WS/qa/<feature>`). Every engine command uses
   `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`. No implicit cwd/global project selection.
 - `init <feature> --goal <goal> --mode <mode>` creates a task; `resume` returns `next_action`, baseline revision,
@@ -49,7 +50,9 @@ another repo, or run a real application. Honor the user's scope and secret-file 
   obsolete smoke selection uses `configure-selection`. Both record actor/reason/revision; neither silently drops work.
   With every case obsolete, `review_retired_scope` requires `approve no-cases` and exact-baseline scope evidence before
   closure. Delivery explicitly states no applicable cases and no test execution claim; it is not a successful test run.
-- `_dev2_meta` preserves Excel revision/history without client-column changes. Stale results retain human cells and
+- Workbook revision/history metadata lives in a sidecar `<workbook>.dev2-meta.json` next to the workbook in WS, never
+  inside a file a client receives (a workbook from an earlier build that carries a hidden `_dev2_meta` sheet is read
+  once and the sheet dropped on the next save). Stale results retain human cells and
   comments; raw workbook COUNTIF totals are not proof of current passes. Changed Q&A content keeps answers visible as
   `Needs reconfirmation`; `reconfirmed_revision` must match before an old answer can close the new question.
   Q&A hashes use canonical multilingual fields, not Excel display text. Preserve non-column fields (`items`,
@@ -85,8 +88,9 @@ qa/last-dump.json                # test-run: {"path", "backup_date"} of the last
 # in the project repo (committed): <tests.repo>/<tests.dir>/ = tests/e2e-playwright/
 #   package.json · playwright.config.ts · e2e.config.json (browser) · helpers/ · specs/<feature>/*.pw.ts
 qa/<feature>/
-  status.json                    # flow state of a legacy feature — written only by status.py (see "Flow state" below); never an approval source
-  task.json                      # current engine state; explicit TASK root
+  status.json                    # flow state — written only by status.py (see "Flow state" below); with the engine on it mirrors the pointer, never an approval source
+  task.json                      # engine state (opt-in); explicit TASK root
+  *.xlsx.dev2-meta.json          # revision/history sidecar of a workbook (never shipped with it)
   snapshots/                     # versioned canonical input snapshots
   artifacts/                     # finalized per-baseline cases, trace, Excel, Q&A and TS titles
   spec/                          # input spec copy; spec/images/ = screenshots from the dev
@@ -142,10 +146,11 @@ qa/_golden-<case>/               # golden-check scratch feature, recreated every
   `deployed` is refused while OK/Flaky results have no applied verdicts, and on an engine task until `resume` says
   `close_local`/`done_local`. The feature of a run is the nearest ancestor holding `status.json` or `task.json`, so
   engine runs under `TASK/runs/` update the task's `status.json` too.
-- `status.py next qa/<feature>` is what qa-flow routes a **legacy** feature by: it reads the status and the files (answers
-  not processed, diffs / answers not applied, cases changed since the audit, the newest full run's state and fix plan).
-  On a feature with `task.json` and no step it answers `engine`; its open-question count follows the engine's rule
-  (`Withdrawn`/`Superseded` are resolved).
+- `status.py next qa/<feature>` is the **one router** qa-flow follows: it reads the status and the files (answers not
+  processed, diffs / answers not applied, cases changed since the audit, the newest full run's state and fix plan) and,
+  on a feature with `task.json`, the engine's `resume` — `next` is the engine's action in the flow's vocabulary
+  (`facts.engine` has the raw action, baseline, unresolved questions and changes). Its open-question count follows the
+  engine's rule (`Withdrawn`/`Superseded` are resolved).
 - **Round** = a result block of the test case Excel (1ST TEST, 2ND TEST …, `meta.json` `round`); a new round is a new
   full run after the devs fixed the app. **Pass** = one Playwright pass inside a run (`PW_PASS=-pass<n>`, test-run
   "Re-run pass") that re-runs some cases after test-script fixes; the run's report merges its passes.

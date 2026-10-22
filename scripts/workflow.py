@@ -26,8 +26,9 @@ class Workflow:
         state = read_json(self.root / 'task.json')
         if state.get('schema_version') != 1:
             raise ValueError('Unsupported or legacy task schema; preserve original and migrate explicitly')
-        for ref in state['inputs'].values():
-            self.read_snapshot(ref)
+        for kind, ref in state['inputs'].items():
+            data = self.read_snapshot(ref)
+            ref.setdefault('canonical', self.canonical(kind, data))  # refs from earlier builds: compared like new ones
         for ref in state.get('config_files', {}).values():
             if not self.reference_valid(ref):
                 raise ValueError('Task configuration file changed; restore the pinned file or initialize a new task')
@@ -59,28 +60,36 @@ class Workflow:
         return self.read_snapshot(state['inputs'][name]) if name in state['inputs'] else default
 
     def baseline(self, state):
-        # Row order in a workbook or spec dump is display, not content: inputs count by their canonical revision.
-        inputs = {k: {'revision': ref.get('canonical', ref['revision'])} for k, ref in state['inputs'].items()}
+        inputs = {k: {'revision': ref['revision'], 'path': ref['path']} for k, ref in state['inputs'].items()}
         return content_hash({'inputs': inputs, 'config': state['config'], 'config_files': state.get('config_files', {})})
 
     @staticmethod
     def canonical(kind, data):
+        """Row order in a workbook or spec dump is display, not content: a re-sorted input is the same input."""
         key = {'spec': 'items', 'cases': 'cases', 'questions': 'questions'}.get(kind)
         return content_hash({**data, key: sorted(data[key], key=lambda x: x['id'])} if key else data)
 
+    @staticmethod
+    def migrate(state):
+        """Issues recorded before closure was bound to a post-triage selection: the next selection counts as that."""
+        for issue in state['issues'].values():
+            issue.setdefault('retest_from_plan', len(state['plans']))
+            issue.setdefault('triage_seq', len(state['history']))
+        return state
+
     def mutate(self, event, fn):
         with workspace_lock(self.root):
-            state = self.load()
+            state = self.migrate(self.load())
             result = fn(state)
             # A no-op does not create another event or change the baseline.
-            before = self.load()
+            before = self.migrate(self.load())
             if state != before:
                 state['history'].append({'seq': len(state['history']) + 1, 'event': event,
                                          'at': datetime.datetime.now(datetime.timezone.utc).isoformat()})
                 atomic_write_json(self.root / 'task.json', state)
             return result
 
-    def init(self, feature, mode='documents-only', goal='cases', config=None):
+    def init(self, feature, mode='managed-local', goal='cases', config=None):
         if not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', feature):
             raise ValueError('Feature must be a kebab-case slug')
         if mode not in MODES or goal not in GOALS:
@@ -111,10 +120,10 @@ class Workflow:
                          if case['id'] in i.get('retest', {}).get('cases', i['cases'])
                          and i.get('patch_review', {}).get('decision') == 'approved')
         return content_hash({'case': case_revision(case),
-                             'spec': sorted((i for i in spec['items'] if i['id'] in sids), key=lambda i: i['id']),
+                             'spec': [i for i in spec['items'] if i['id'] in sids],
                              'sources': spec.get('sources', []),
-                             'questions': sorted((self.question_semantics(q) for q in questions['questions']
-                                                  if q['id'] in qids or sids.intersection(q.get('items', []))), key=lambda q: q['id']),
+                             'questions': [self.question_semantics(q) for q in questions['questions']
+                                           if q['id'] in qids or sids.intersection(q.get('items', []))],
                              'config': state['config'], 'patches': patches})
 
     @staticmethod
@@ -217,8 +226,8 @@ class Workflow:
                         q['status'] = 'Needs reconfirmation'
             old = state['inputs'].get(kind)
             new = {**self.snapshot(data), 'canonical': self.canonical(kind, data)}
-            if old and old.get('canonical', old['revision']) == new['canonical']:
-                return {'changed': False}  # identical content, possibly re-sorted rows: not a baseline change
+            if old and old['canonical'] == new['canonical']:
+                return {'changed': False}  # identical content, possibly re-sorted rows: the stored snapshot stays
             state['inputs'][kind] = new
             affected = []
             for cid, c in self.active_cases(state).items():
@@ -364,6 +373,7 @@ class Workflow:
                 raise ValueError('Previous workbook/artifact changed; restore its pinned revision before finalizing')
             if previous and not workbook.exists():
                 shutil.copyfile(self.root / previous['path'] / 'Testcase.xlsx', workbook)
+                self.copy_sidecar(self.root / previous['path'] / 'Testcase.xlsx', workbook)
             normalized = {**cases, 'sheet': cases.get('sheet', 'Testcase_' + state['feature'])}
             atomic_write_json(dest / 'cases.json', normalized)
             with contextlib.redirect_stdout(io.StringIO()):
@@ -388,6 +398,13 @@ class Workflow:
             state['changes'] = {}
             return ref
         return self.mutate('finalize', apply)
+
+    @staticmethod
+    def copy_sidecar(source, dest):
+        """Workbook revision metadata travels in a sidecar JSON, not inside the workbook."""
+        import tc_xlsx
+        if tc_xlsx.sidecar(source).exists():
+            shutil.copyfile(tc_xlsx.sidecar(source), tc_xlsx.sidecar(dest))
 
     def finalized_valid(self, state):
         ref = state['finalized']
@@ -607,8 +624,9 @@ class Workflow:
                 atomic_write_json(dest / (kind + '.json'), self.read_snapshot(ref))
             if state['finalized']:
                 source = self.root / state['finalized']['path']
-                shutil.copyfile(source / 'Testcase.xlsx', dest / 'Testcase.xlsx')
-                shutil.copyfile(source / 'QA.xlsx', dest / 'QA.xlsx')
+                for name in ('Testcase.xlsx', 'QA.xlsx'):
+                    shutil.copyfile(source / name, dest / name)
+                    self.copy_sidecar(source / name, dest / name)
                 if results:
                     atomic_write_json(dest / 'current-results.json', {'cases': results})
                     sheet = read_json(source / 'cases.json')['sheet'][:31]

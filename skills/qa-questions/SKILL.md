@@ -77,7 +77,8 @@ nothing to wait for (engine: `questions: []` proceeds without a client-answer ch
    Legacy feature: `uv run PLUGIN/scripts/status.py set qa/<feature> qa-questions testcase-gen answers=qa-answers-<date>.md`
    (questions still open, incl. new follow-ups, are read from `qa.json`); follow-ups go to the client with the rewritten
    file, the flow continues meanwhile.
-   Canonical multilingual question fields live in `_dev2_meta`; unchanged display text restores the original language
+   Canonical multilingual question fields live in the workbook's sidecar `QA_<feature>.xlsx.dev2-meta.json` (in WS, never
+   sent to the client); unchanged display text restores the original language
    map. Any changed translation requires reconfirmation, including a language not displayed. Legacy multilingual
    workbooks without that metadata need one explicit reconfirmation. Retiring a Q does not clear case assumption flags.
    A retired Q comes back only through engine `reinstate-question` (actor, reason, current baseline).

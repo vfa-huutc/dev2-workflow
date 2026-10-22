@@ -145,9 +145,10 @@ def main():
     from workflow import Workflow
     task = f.parent / "task-feature"; task.mkdir()
     Workflow(task).init("task-feature", "documents-only", "cases")
-    assert nxt(task) == "engine"
+    nx, why = status.route(status.facts(task))  # one router: the engine's next action in the flow's vocabulary
+    assert (nx, why.startswith("engine: ingest_spec")) == ("spec-analyze", True), (nx, why)
     quiet(status.main, ["put", str(task), "code=77"])
-    assert "code mode" in status.route(status.facts(task))[1]
+    assert nxt(task) == "spec-analyze"  # code mode only matters once the engine reaches plan_run
     erun = task / "runs" / "r1"; erun.mkdir(parents=True)
     (erun / "results.json").write_text(json.dumps({"verifier": {}, "cases": [{"id": "TC-buy-0001", "status": "OK"}]}))
     quiet(status.main, ["set", str(task), "test-run", "local report review", "run=runs/r1"])
@@ -159,6 +160,13 @@ def main():
     assert json.loads((task / "status.json").read_text())["waiting_on"] == "reviewed"
     (task / "qa.json").write_text(json.dumps({"questions": [{"id": "Q-001", "status": "Withdrawn"}, {"id": "Q-002", "status": "Open"}]}))
     assert status.facts(task)["open_questions"] == ["Q-002"]  # the engine's rule: retired questions are not open
+    # a legacy run without its own status.json never writes a parent folder's status.json
+    other = f.parent / "other"; (other / "feature-x" / "run-20261025-0900").mkdir(parents=True)
+    (other / "status.json").write_text(json.dumps({"step": "test-run", "waiting_on": "local report review", "run": "run-20261025-0900"}))
+    (other / "feature-x" / "run-20261025-0900" / "results.json").write_text(json.dumps({"verifier": {}, "cases": []}))
+    quiet(status.main, ["run", str(other / "feature-x" / "run-20261025-0900"), "reviewed"])
+    assert json.loads((other / "status.json").read_text())["waiting_on"] == "local report review"
+    assert not (other / "feature-x" / "status.json").exists()
     print("ok")
 
 

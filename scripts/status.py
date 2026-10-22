@@ -17,7 +17,10 @@ run   records in <run>/state.json that the dev reviewed the local preview / the 
       status.json points at this run ("run"), the feature follows: reviewed -> test-run/reviewed, deployed -> done
       (and code mode ends).
 Code mode (qa-flow --code, status key "code" = the ticket): approved cases go to spec-to-code before the full run.
-next  reads status.json and the files, so it also sees what a step pointer cannot: answers in QA_<feature>.xlsx not
+next  is the one router. A feature with an engine task (task.json) gets the engine's next action translated into the
+      same vocabulary (engine-only steps keep their own names: reconcile-finalize, resolve-issues, close, …); the
+      legacy facts (answers, applied stamps, run review/deploy state) still apply on top. Otherwise it
+      reads status.json and the files, so it also sees what a step pointer cannot: answers in QA_<feature>.xlsx not
       processed yet (answer differs from the one recorded in qa.json; no answer recorded → only a question not Closed
       counts, so features from before answers were recorded are not re-processed), spec-diff / qa-answers files not applied,
       applied stamps newer than audit.md (partial audit), and the newest full run's verifier / review / deploy state
@@ -30,6 +33,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from contracts import atomic_write_json, RESOLVED_QUESTIONS  # noqa: E402
 from qa_xlsx import rows as qa_rows  # noqa: E402
 
+ENGINE_NEXT = {  # engine next_action -> flow `next` (None: the legacy facts decide the exact step)
+    "ingest_spec": "spec-analyze", "ingest_changed_spec_sources": "spec-diff", "review_analysis": "analysis-review",
+    "generate_cases": None, "reconcile_or_finalize": "reconcile-finalize", "reconfigure_selection": "reconfigure-selection",
+    "answer_questions_or_approve_assumptions": "client-answers", "independent_audit_and_approval": "testcase-audit",
+    "plan_run": None, "reconcile_run": "reconcile-run", "review_results": None, "resolve_issues": "resolve-issues",
+    "review_retired_scope": "review-retired-scope", "budget_exhausted_incomplete": "budget-exhausted",
+    "close_local": None, "done_local": None,
+}
 STATES = {  # step -> the waiting_on values it may have
     "spec-analyze": ("", "screenshots"),
     "qa-questions": ("client answers", "testcase-gen"),
@@ -58,8 +69,8 @@ def save(p, data):
 
 
 def feature_dir(run):
-    """The feature a run belongs to: the nearest ancestor holding status.json or task.json (engine runs live in TASK/runs/)."""
-    return next((p for p in run.parents if (p / "status.json").exists() or (p / "task.json").exists()), run.parent)
+    """The feature a run belongs to: its folder (qa/<feature>/run-*), or TASK for an engine run in TASK/runs/<run>."""
+    return run.parent.parent if run.parent.name == "runs" else run.parent
 
 
 def merge(st, pairs):
@@ -117,7 +128,10 @@ def run_mark(run, what, url=None):
             sys.exit("OK/Flaky results without applied verdicts: apply the verifier packets before deploying")
         if (feature / "task.json").exists():  # an engine task publishes only what the engine has accepted
             from workflow import Workflow
-            action = Workflow(feature).resume()["next_action"]
+            try:
+                action = Workflow(feature).resume()["next_action"]
+            except (ValueError, KeyError, OSError) as exc:
+                sys.exit(f"engine task cannot be read ({exc}): resolve it through qa-flow before publishing")
             if action not in ("close_local", "done_local"):
                 sys.exit(f"engine task is not complete (next_action {action}): resolve it through qa-flow before publishing")
     p = run / "state.json"
@@ -185,11 +199,21 @@ def facts(feature):
     audit = f / "audit.md"
     after = [p for p in stamped if audit.exists() and p.stat().st_mtime > audit.stat().st_mtime]
     analysis = f / "analysis.md"
-    full = [r for r in sorted(f.glob("run-*")) if (r / "results.json").exists() and not load(r / "results.json").get("only")]
+    runs = [*f.glob("run-*"), *(f / "runs").glob("*")]  # legacy qa/<feature>/run-* and engine TASK/runs/<run>
+    full = sorted((r for r in runs if (r / "results.json").exists() and not load(r / "results.json").get("only")),
+                  key=lambda r: (r / "results.json").stat().st_mtime)
+    engine = None
+    if (f / "task.json").exists():
+        from workflow import Workflow
+        try:
+            r = Workflow(f).resume()
+            engine = {k: r.get(k) for k in ("next_action", "baseline_revision", "goal", "unresolved_questions", "run_sync", "changes")}
+        except (ValueError, KeyError, OSError) as exc:
+            engine = {"next_action": "error", "error": str(exc)}
     return {
         "status": {"step": st.get("step"), "waiting_on": st.get("waiting_on"), "since": since, "days": days,
-                   "engine": (f / "task.json").exists(),
                    **{k: st[k] for k in ("code", "imported", "run", "preview", "report_url", "notes") if k in st}},
+        "engine": engine,
         "open_questions": [n for n, q in qa.items() if q.get("status", "Open") not in RESOLVED_QUESTIONS],  # same rule as the engine
         "answers_new": new,
         "unapplied": [p.name for p in unapplied],
@@ -199,11 +223,49 @@ def facts(feature):
     }
 
 
+def engine_route(x):
+    """Engine next action -> flow next. The legacy facts refine the steps the engine does not model itself."""
+    e, s, r = x["engine"], x["status"], x["run"]
+    action = e["next_action"]
+    if action == "error":
+        return "engine-error", "task.json cannot be read: " + e["error"]
+    if x["answers_new"]:  # answers can come back at any step
+        return "qa-questions:answers", "answers not processed yet: " + ", ".join(x["answers_new"])
+    if x["unapplied"]:
+        return "testcase-gen", "apply " + ", ".join(x["unapplied"])
+    why = f"engine: {action}"
+    if action == "generate_cases":  # questions first, the legacy pointer says where that stands
+        step, wait = s["step"], s["waiting_on"] or ""
+        if step == "spec-analyze" or not step:
+            return "qa-questions:ask", why + "; analysis ingested, no cases yet"
+        if step == "qa-questions" and wait == "client answers":
+            return "client-answers", why + "; waiting for the client (" + ", ".join(x["open_questions"]) + ")"
+        return "testcase-gen", why
+    if action == "plan_run":
+        if s.get("code") and not (s["step"] == "spec-to-code" and s["waiting_on"] == "committed"):
+            return "spec-to-code", why + f"; code mode: ticket {s['code']} first"
+        return "test-run", why + "; audited cases, plan a run"
+    if action == "review_results":
+        if r and not r["verified"]:
+            return "verifier", why + f"; {r['run']} has no applied verdicts"
+        return "review-results", why + "; NG / Pending / Not test to triage, verify by hand or retest"
+    if action == "close_local":
+        if r and not r["reviewed"]:
+            return "preview-review", why + f"; {r['run']} not reviewed"
+        return "close", why + "; every case verified: review and close"
+    if action == "done_local":
+        if r and (r["deployed"] or {}).get("current"):
+            return "done", why + f"; published: {r['deployed']['url']}"
+        return "report-deploy", why + "; closed locally, not published" + (f" ({r['run']})" if r else "")
+    nxt = ENGINE_NEXT.get(action, action.replace("_", "-"))
+    return nxt, why + (f"; unresolved questions: {', '.join(e['unresolved_questions'])}" if action == "answer_questions_or_approve_assumptions" and e.get("unresolved_questions") else "")
+
+
 def route(x):
     s = x["status"]
     step, wait = s["step"], s["waiting_on"] or ""
-    if not step and s.get("engine"):
-        return "engine", "task.json present: follow `workflow_cli.py resume`" + ("; code mode is on" if s.get("code") else "")
+    if x.get("engine"):
+        return engine_route(x)
     if not step:
         return "spec-analyze", "no status yet: start with spec-analyze (or import the team's test cases via testcase-gen)"
     if wait == "screenshots":

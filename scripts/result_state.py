@@ -42,9 +42,12 @@ def latest_results(flow, state):
         relevant = {cid: value for cid, value in eligible.items() if cid not in found}
         if run.get('retirement'):
             # A retired run proves nothing any more; its cases wait for a new selection unless a newer run covers them.
+            # An observed failure stays visible: retiring a run never turns NG into something a manual check can confirm.
             for cid, value in relevant.items():
                 sequence[cid] = run.get('seq', 0)
-                found[cid] = _pending_record(run, value, 'Run retired: ' + run['retirement']['reason'], None, retest=True)
+                record = _pending_record(run, value, 'Run retired: ' + run['retirement']['reason'], None, retest=True)
+                if value.get('status') in ('NG', 'Flaky'): record['status'] = value['status']
+                found[cid] = record
             continue
         captured, live, reason, new_execution = None, None, '', False
         recorded_baseline = run.get('baseline_revision')
@@ -116,6 +119,9 @@ def record_run(flow, run_dir):
         run_results.validate_result_integrity(result, run_dir)
         if result.get('quarantined'):
             raise ValueError('Quarantined report entries must be resolved before recording a run')
+        unbound = [c['id'] for c in result['cases'] if c.get('verification', {}).get('unbound')]
+        if unbound:
+            raise ValueError('Legacy schema-1 verdicts are not revision-bound: ' + ', '.join(unbound) + '; apply a schema-2 packet before recording')
         metadata = result.get('run_metadata', {})
         if any(result.get(k) != metadata.get(k) for k in ('selection_id', 'baseline_revision', 'elapsed_seconds')):
             raise ValueError('Run metadata aliases differ from the fingerprinted provenance')

@@ -1,27 +1,23 @@
 ---
 name: test-run
-description: Plan revision-bound local verification, collect evidence and independent verdicts, then record the run in the task engine. Legacy Playwright runtime is opt-in; local completion does not require publication.
+description: Run the approved test cases of a feature locally - fresh DB from a dump, the apps started, Playwright with screenshots/videos/DB checks as evidence, one pass, then an independent expectation-verifier, a local HTML report preview and the fix plan. Engine-tracked features plan the run first and record it afterwards. Use when the user asks to run the tests of a feature.
 ---
 
 # test-run
 
-Read `PLUGIN/docs/conventions.md`, `PLUGIN/docs/local-workflow.md` and an available project profile. Use explicit TASK.
-Before any runner operation call engine `resume`, then
-`uv run PLUGIN/scripts/workflow_cli.py --workspace TASK plan --scope <affected|changed|full> [--budget-seconds N]`.
-The engine requires current finalized cases, exact-revision audit/assumption approvals and intact source evidence.
-Show selected/deferred IDs and budget. Save the plan; use its `selection_id`, `baseline_revision` and case revisions.
-If a gate fails, resolve that next action rather than proceeding from legacy status.json.
-
-Documents-only does not start apps/DBs, inspect other source, install or log in. A user-authorized prepared local runner
-may supply its output; the engine itself does not dispatch it. Sections 1–5 are **legacy runtime integration**, usable
-only after the relevant local resources/actions are authorized and available. Missing capabilities block runtime only.
-For an attached runner, use its agreed reset/start contract rather than resetting unrelated services.
-Record `git status --short` of every repo in `config.repos` before starting; check it is unchanged at the end (step 7).
-Engine task: use finalized cases from the engine, with an exact selected-case subset for collection; an imported team sheet
-(testcase-gen "Existing test cases") goes through the same ingest/finalize/audit gates before a run is recorded. `RUN` is a
-unique folder under `TASK/runs/`; one plan per run: never reuse a `selection_id` or a run folder for another selection.
-Legacy feature: needs `qa/<feature>/cases.json` (generated and approved after the audit, or imported with the dev's OK);
-missing → `/dev2-workflow:testcase-gen` first; `RUN` = absolute path `qa/<feature>/run-<yyyymmdd-hhmm>`.
+Read `PLUGIN/docs/conventions.md` and the project profile `qa/profile.md` (and `PLUGIN/docs/local-workflow.md` for an
+engine-tracked feature). Record `git status --short` of every repo in `config.repos` before starting; check it is
+unchanged at the end (step 7). Keep previous runs and their evidence immutable.
+Legacy feature (no `task.json`): needs `qa/<feature>/cases.json` (generated and approved after the audit, or imported
+with the dev's OK); missing → `/dev2-workflow:testcase-gen` first; `RUN` = absolute path `qa/<feature>/run-<yyyymmdd-hhmm>`.
+Engine-tracked feature (`qa/<feature>/task.json`, TASK = that folder): before any runner operation call `resume`, then
+`uv run PLUGIN/scripts/workflow_cli.py --workspace TASK plan --scope <affected|changed|full> [--budget-seconds N]` —
+it requires current finalized cases, an exact-revision audit approval and intact source evidence (a gate failing →
+resolve that next action; `status.json` never stands in). Show selected/deferred ids and budget; use the plan's
+`selection_id`, `baseline_revision` and case revisions; collect exactly the selected cases from the finalized
+`cases.json`. `RUN` is a unique folder under `TASK/runs/`; one plan per run: never reuse a `selection_id` or a run
+folder for another selection. A `documents-only` task has no runtime: sections 1–5 do not apply, a separately
+prepared runner's output may still be collected.
 Keep previous runs and their evidence immutable.
 **Subset run** (optional input: case ids, e.g. the cases in an applied stamp, or those a code change affects): steps 4–7
 cover only those cases, step 5 adds `-g "<id>|<id>…"`, collect gets `--only` (engine task: plan `affected`/`changed`

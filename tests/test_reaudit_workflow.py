@@ -401,6 +401,16 @@ class ReauditWorkflowTests(JourneyFixture):
         lifecycle.close_issue(self.flow, 'BUG-1', 'qa', 'Recovered')  # an identical repeat is a no-op
         self.assertEqual(self.flow.resume()['next_action'], 'done_local')
 
+    def test_issue_from_an_earlier_build_needs_a_selection_after_the_upgrade(self):
+        from contracts import atomic_write_json, read_json
+        self.prepare(goal='change'); self.run_mock(); self.issue('environment_blocked')
+        state = read_json(self.root / 'task.json')
+        for key in ('retest_from_plan', 'triage_seq'): state['issues']['BUG-1'].pop(key)
+        atomic_write_json(self.root / 'task.json', state)
+        with self.assertRaisesRegex(ValueError, 'after the triage'): lifecycle.close_issue(self.flow, 'BUG-1', 'qa', 'Old OK')
+        self.run_mock(self.flow.plan('affected'))  # the first mutation migrates the issue; this selection counts
+        self.assertEqual(lifecycle.close_issue(self.flow, 'BUG-1', 'qa', 'Recovered')['status'], 'closed')
+
     def test_manual_check_after_triage_closes_non_code_issue(self):
         self.prepare(goal='change'); self.run_mock(); self.issue('environment_blocked')
         self.manual('TC-mock-0001')
@@ -432,6 +442,17 @@ class ReauditWorkflowTests(JourneyFixture):
         self.assertEqual(self.flow.resume()['next_action'], 'done_local')
         self.flow.finalize()
         self.assertEqual(self.flow.resume()['next_action'], 'close_local')
+
+    def test_ingest_can_finalize_in_the_same_step(self):
+        self.prepare(goal='cases')
+        self.cases['cases'][0]['small'] = 'Save (renamed)'
+        path = self.put('cases-edit.json', self.cases)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            workflow_cli.main(['--workspace', str(self.root), 'ingest', 'cases', str(path), '--finalize'])
+        result = json.loads(out.getvalue())
+        self.assertTrue(result['changed'] and result['finalized']['revision'] == result['resume']['baseline_revision'])
+        self.assertEqual(result['resume']['next_action'], 'independent_audit_and_approval')
 
     def test_input_shape_errors_are_explicit(self):
         from workflow import Workflow

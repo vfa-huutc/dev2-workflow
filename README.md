@@ -1,35 +1,18 @@
 # dev2-workflow
 
-## Start with a local task
-
-The current workflow defaults to **documents-only**: choose a goal (`analyze`, `cases`, `verify`, or `change`) and an
-explicit task workspace. It does not log in, dispatch skills, or start apps/DBs automatically, and it installs nothing
-into the project. One exception to know: plugin scripts run with `uv run`, and the first run of one fetches its declared
-Python dependency (openpyxl) into uv's cache — one-time, needs network, nothing lands in the project. On a machine that
-must stay offline, run any script once with network to warm the cache, then use `uv run --offline …`.
-The deterministic Python core tracks input revisions, approvals, case coverage, result evidence and local completion;
-skills guide the human/agent work around those gates. Read [Local workflow](docs/local-workflow.md) for commands and schemas.
-
-```bash
-uv run scripts/workflow_cli.py --workspace /absolute/path/to/task init feature-name --goal cases
-uv run scripts/workflow_cli.py --workspace /absolute/path/to/task resume
-```
-
-Use `/dev2-workflow:qa-flow <feature>` with that workspace to resume. A new spec, a late client answer or edited cases
-is ingested before choosing the next step. Every case change requires `finalize`; approvals and results belong to exact
-revisions. Goals `analyze` and `cases` can finish without an application; `verify` and `change` require verified results
-or explicit manual evidence. Local completion includes report/Excel exports and does not require publication.
-
-`attach-existing-local` and `managed-local` are opt-in integration modes. They reuse the legacy runner material
-below, only within the user's authorized scope; no setup mode itself grants permission to install, log in or run an app.
-Mock contract tests validate the core; they do not establish host agent dispatch or real project E2E compatibility.
-
-## Legacy automation integration (opt-in)
-
-The following installation/runtime requirements apply to the original full runner integration, not documents-only tasks.
-
-Claude Code plugin: **spec → Q&A → test cases → audit → Playwright run → HTML report on Cloudflare**, reusable for any VFA project.
+Claude Code plugin: **spec → Q&A → test cases → audit → Playwright run with evidence → HTML report on Cloudflare**, reusable
+for any VFA project. Running the automation with screenshots, videos and DB checks is the point; the test cases, the
+Q&A workbook and the independent audit are what make the run honest.
 Design: [docs/design.md](docs/design.md) · Conventions every step follows: [docs/conventions.md](docs/conventions.md).
+
+**Engine tracking (opt-in).** `setup --engine` (config `engine: true`) puts each feature under a deterministic local
+task engine: `qa/<feature>/task.json` records input revisions, approvals, run selections, verdicts, issues and local
+completion, and every gate is bound to an exact baseline revision ([Local workflow](docs/local-workflow.md)). There is
+still one router — `status.py next` — which translates the engine's next action into the same steps. A feature
+without the engine runs on `status.json` as before. Documents-only (`init … --mode documents-only`: analysis, Q&A,
+cases, audit, local exports, no app) is an option of the engine, not the default.
+Plugin scripts run with `uv run`; the first run of one fetches its declared Python dependency (openpyxl) into uv's cache
+— one-time, needs network, nothing lands in the project (offline machine: warm the cache once, then `uv run --offline …`).
 
 ## Install (each dev, once)
 
@@ -72,8 +55,8 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 
 | Command | Step |
 |---|---|
-| `/dev2-workflow:setup` | **once per project**: inspects the repo, asks what code can't tell, generates config, `qa/profile.md`, auth/DB helpers, local DB, checklist; documents-only by default, legacy runtime setup opt-in |
-| `/dev2-workflow:qa-flow <feature>` | whole flow, stops at checkpoints; resumes from the task engine (`task.json`: exact-revision approvals and local completion) or, for a feature without a TASK, from `qa/<feature>/status.json`; add `--code <ticket>` to implement the spec in the app too (spec → cases → audit → code → run → report) |
+| `/dev2-workflow:setup` | **once per project**: inspects the repo, asks what code can't tell, generates config, `qa/profile.md`, auth/DB helpers, local DB, checklist; `--engine` opts into task-engine tracking per feature |
+| `/dev2-workflow:qa-flow <feature>` | whole flow, stops at checkpoints; one router (`status.py next`) — with the engine on it follows `task.json` (exact-revision approvals, verified results, local completion), otherwise `qa/<feature>/status.json`; add `--code <ticket>` to implement the spec in the app too (spec → cases → audit → code → run → report) |
 | `/dev2-workflow:spec-analyze` | spec → `analysis.md`, `trace.json`; asks for screenshots of images/shapes |
 | `/dev2-workflow:qa-questions` | Q&A Excel for client/PM in the client's language(s); re-run to read answers |
 | `/dev2-workflow:testcase-gen` | test cases in the team Excel format (stable `TC-` ids) |

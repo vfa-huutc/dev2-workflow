@@ -224,6 +224,26 @@ class QuestionRevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "edited in the workbook"): self.write(q)
         self.assertEqual(self.read()["question"], "Limit 10 or 20?")
 
+    def test_closed_never_reopens_from_a_stale_json(self):
+        import tc_xlsx
+        partial = {**self.q, "status": "Partial", "resolution": "partial"}
+        self.assertEqual(self.write(partial)["status"], "Partial")  # the writer advances the status it wrote itself
+        self.assertEqual(self.write()["status"], "Closed")
+        self.assertEqual(self.write({**self.q, "status": "Answered"})["status"], "Closed")
+        self.assertEqual(self.write(partial)["status"], "Closed")  # reopening is a decision or a new answer, never a stale JSON
+        # a workbook written before status_written existed: Partial/Open read as the writer's, Answered/Closed as the client's
+        q2 = {**partial, "no": "Q-002"}
+        self.write(q2)
+        def strip(no):
+            meta = tc_xlsx.load_metadata(self.book); meta[("question", qa_xlsx.SHEET, no)].pop("status_written"); tc_xlsx.save_metadata(self.book, meta)
+        def status(no):
+            return next(r for r in qa_xlsx.rows(self.book) if r["no"] == no)["status"]
+        strip("Q-002"); self.write({**q2, "status": "Answered"})
+        self.assertEqual(status("Q-002"), "Answered")
+        wb = openpyxl.load_workbook(self.book); ws = wb[qa_xlsx.SHEET]; ws.cell(3, qa_xlsx.columns(ws)["status"], "Closed"); wb.save(self.book)
+        strip("Q-002"); self.write({**q2, "status": "Answered"})
+        self.assertEqual(status("Q-002"), "Closed")
+
     def test_engine_fields_survive_an_unmerged_read(self):
         row = self.write({**self.q, "items": ["S-01-01"]})
         self.assertEqual(row["items"], ["S-01-01"])
