@@ -11,13 +11,11 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from contracts import (atomic_write_json, case_revision, content_hash, read_json,
-                       safe_path, validate_cases, validate_spec, validate_trace, workspace_lock, SPEC_ID)
+from contracts import (atomic_write_json, case_revision, content_hash, read_json, safe_path, validate_cases,
+                       validate_spec, validate_trace, workspace_lock, SPEC_ID, RETIRED_QUESTIONS, RESOLVED_QUESTIONS)
 
 MODES = ('documents-only', 'attach-existing-local', 'managed-local')
 GOALS = ('analyze', 'cases', 'verify', 'change')
-RETIRED_QUESTIONS = ('Withdrawn', 'Superseded')
-RESOLVED_QUESTIONS = ('Answered', 'Closed', *RETIRED_QUESTIONS)
 
 
 class Workflow:
@@ -61,7 +59,14 @@ class Workflow:
         return self.read_snapshot(state['inputs'][name]) if name in state['inputs'] else default
 
     def baseline(self, state):
-        return content_hash({'inputs': state['inputs'], 'config': state['config'], 'config_files': state.get('config_files', {})})
+        # Row order in a workbook or spec dump is display, not content: inputs count by their canonical revision.
+        inputs = {k: {'revision': ref.get('canonical', ref['revision'])} for k, ref in state['inputs'].items()}
+        return content_hash({'inputs': inputs, 'config': state['config'], 'config_files': state.get('config_files', {})})
+
+    @staticmethod
+    def canonical(kind, data):
+        key = {'spec': 'items', 'cases': 'cases', 'questions': 'questions'}.get(kind)
+        return content_hash({**data, key: sorted(data[key], key=lambda x: x['id'])} if key else data)
 
     def mutate(self, event, fn):
         with workspace_lock(self.root):
@@ -82,6 +87,7 @@ class Workflow:
             raise ValueError('Unsupported mode or goal')
         if config and (set(config) - {'smoke_cases', 'testcase_template', 'testcase_layout', 'runner'}):
             raise ValueError('Unsupported config keys; mode/goal are explicit init options')
+        if config and 'smoke_cases' in config: self.check_smoke_ids(config['smoke_cases'])
         with workspace_lock(self.root):
             if (self.root / 'task.json').exists():
                 raise ValueError('Task already exists; use resume')
@@ -105,11 +111,16 @@ class Workflow:
                          if case['id'] in i.get('retest', {}).get('cases', i['cases'])
                          and i.get('patch_review', {}).get('decision') == 'approved')
         return content_hash({'case': case_revision(case),
-                             'spec': [i for i in spec['items'] if i['id'] in sids],
+                             'spec': sorted((i for i in spec['items'] if i['id'] in sids), key=lambda i: i['id']),
                              'sources': spec.get('sources', []),
-                             'questions': [self.question_semantics(q) for q in questions['questions']
-                                           if q['id'] in qids or sids.intersection(q.get('items', []))],
+                             'questions': sorted((self.question_semantics(q) for q in questions['questions']
+                                                  if q['id'] in qids or sids.intersection(q.get('items', []))), key=lambda q: q['id']),
                              'config': state['config'], 'patches': patches})
+
+    @staticmethod
+    def check_smoke_ids(ids):
+        if not isinstance(ids, list) or any(not isinstance(k, str) or not k.strip() for k in ids) or len(ids) != len(set(ids)):
+            raise ValueError('Smoke case IDs must be unique strings')
 
     @staticmethod
     def question_semantics(question):
@@ -138,15 +149,21 @@ class Workflow:
             if not isinstance(data.get('questions'), list):
                 raise ValueError('questions must be an array')
             seen = set()
-            for q in data.get('questions', []):
+            for q in data['questions']:
+                if not isinstance(q, dict): raise ValueError('Each question must be an object')
                 qid = q.get('id', q.get('no', ''))
-                if not re.fullmatch(r'Q-\d+', qid) or qid in seen:
+                if q.get('no') not in (None, '', qid): raise ValueError('Question id and no disagree: ' + str(qid))
+                if not isinstance(qid, str) or not re.fullmatch(r'Q-\d+', qid) or qid in seen:
                     raise ValueError('Question ids must be unique Q-nnn ids')
                 q['id'] = qid; seen.add(qid)
                 if q.get('question') is not None or any(k.startswith('question_') for k in q):
                     q['question'] = question_fields({**q, 'no': qid})['question']
                 q.pop('artifact_metadata', None)  # workbook display/history metadata is not Q&A input
                 q.pop('no', None)
+                update = q.get('answer_update')
+                if update is not None and (not isinstance(update, dict) or not update.get('actor') or not str(update.get('reason', '')).strip()
+                                           or not isinstance(update.get('replaces'), str)):
+                    raise ValueError('answer_update needs actor, reason and replaces (the workbook answer it overrides): ' + qid)
                 for column in ('target', 'spec_ref', 'type', 'assumption', 'priority', 'answer', 'answered_by', 'impacted_tc'):
                     if q.get(column) == '': q.pop(column)  # an empty workbook cell is the same as an absent field
                 if q.get('resolution') == 'partial' and q.get('status') not in RETIRED_QUESTIONS:
@@ -155,8 +172,6 @@ class Workflow:
                     raise ValueError('Unsupported question status')
                 if q.get('status') in ('Answered', 'Closed') and (not q.get('answer') or q.get('resolution') not in ('confirms', 'contradicts')):
                     raise ValueError('Resolved questions require an answer and a complete resolution')
-            if not isinstance(data.get('questions'), list):
-                raise ValueError('questions must be an array')
         elif not isinstance(data.get('text'), str):
             raise ValueError('coverage input requires text with n/a justifications')
 
@@ -182,13 +197,18 @@ class Workflow:
                         if (not decision.get('actor') or not str(decision.get('reason', '')).strip()
                                 or decision.get('baseline_revision') != self.baseline(state) or decision.get('question_revision') != revision):
                             raise ValueError('Retired questions require an explicit reinstatement decision with actor, reason and exact reviewed revision')
+                        if q.get('retirement'): decision['previous_retirement'] = q.pop('retirement')
                     if q.get('status') in RETIRED_QUESTIONS:
-                        retirement = q.get('retirement', {})
+                        retirement = q.get('retirement') or {}
                         unchanged = old_q and not changed and old_q.get('status') == q['status'] and old_q.get('retirement') == retirement
                         if not unchanged:
-                            if (not old_q or not retirement.get('actor') or not retirement.get('reason', '').strip() or
+                            if not old_q:
+                                raise ValueError('New questions cannot start retired; ingest them active, then retire-question: ' + q['id'])
+                            if old_q.get('status') in RETIRED_QUESTIONS and changed:
+                                raise ValueError('Retired question text changed; reinstate it first or keep the retired row unchanged: ' + q['id'])
+                            if (not retirement.get('actor') or not str(retirement.get('reason', '')).strip() or
                                 retirement.get('baseline_revision') != self.baseline(state) or retirement.get('question_revision') != revision):
-                                raise ValueError('Question retirement requires actor, reason and exact reviewed revision')
+                                raise ValueError('Question retirement requires actor, reason and exact reviewed revision: ' + q['id'])
                             target = incoming.get(retirement.get('superseded_by'))
                             if q['status'] == 'Superseded' and (not target or target['id'] == q['id'] or target.get('status') in RETIRED_QUESTIONS):
                                 raise ValueError('Superseded questions require a different active successor')
@@ -196,9 +216,9 @@ class Workflow:
                     if (changed or (old_q and old_q.get('status') == 'Needs reconfirmation')) and q.get('answer') and q.get('reconfirmed_revision') != revision:
                         q['status'] = 'Needs reconfirmation'
             old = state['inputs'].get(kind)
-            new = self.snapshot(data)
-            if old == new:
-                return {'changed': False}
+            new = {**self.snapshot(data), 'canonical': self.canonical(kind, data)}
+            if old and old.get('canonical', old['revision']) == new['canonical']:
+                return {'changed': False}  # identical content, possibly re-sorted rows: not a baseline change
             state['inputs'][kind] = new
             affected = []
             for cid, c in self.active_cases(state).items():
@@ -227,7 +247,7 @@ class Workflow:
     def retire_question(self, question_id, actor, reason, revision, superseded_by=None):
         from qa_xlsx import question_revision
         state = self.load()
-        if not actor or not reason.strip() or revision != self.baseline(state):
+        if not actor or not isinstance(reason, str) or not reason.strip() or revision != self.baseline(state):
             raise ValueError('Question retirement requires actor, reason and exact baseline revision')
         data = self.input(state, 'questions', {'questions': []})
         question = next((q for q in data['questions'] if q['id'] == question_id), None)
@@ -242,7 +262,7 @@ class Workflow:
     def reinstate_question(self, question_id, actor, reason, revision):
         from qa_xlsx import question_revision
         state = self.load()
-        if not actor or not reason.strip() or revision != self.baseline(state):
+        if not actor or not isinstance(reason, str) or not reason.strip() or revision != self.baseline(state):
             raise ValueError('Question reinstatement requires actor, reason and exact baseline revision')
         data = self.input(state, 'questions', {'questions': []})
         question = next((q for q in data['questions'] if q['id'] == question_id), None)
@@ -256,11 +276,10 @@ class Workflow:
         return self.ingest('questions', data)
 
     def configure_selection(self, config, actor, reason, revision):
-        if set(config) != {'smoke_cases'} or not isinstance(config['smoke_cases'], list):
+        if not isinstance(config, dict) or set(config) != {'smoke_cases'} or not isinstance(config['smoke_cases'], list):
             raise ValueError('Selection config must contain only smoke_cases as an array')
         ids = config['smoke_cases']
-        if any(not isinstance(k, str) for k in ids) or len(ids) != len(set(ids)):
-            raise ValueError('Smoke case IDs must be unique strings')
+        self.check_smoke_ids(ids)
         def apply(state):
             if not actor or not reason.strip() or revision != self.baseline(state):
                 raise ValueError('Selection change requires actor, reason and exact baseline revision')
@@ -275,8 +294,8 @@ class Workflow:
         return self.mutate('configure_selection', apply)
 
     def reconcile(self, decisions, actor):
-        if not actor or not decisions:
-            raise ValueError('Reconciliation needs actor and explicit decisions')
+        if not actor or not isinstance(decisions, list) or not decisions or any(not isinstance(d, dict) or not d.get('id') for d in decisions):
+            raise ValueError('Reconciliation needs actor and explicit decisions with case ids')
         def apply(state):
             current = self.active_cases(state)
             for decision in decisions:
@@ -364,6 +383,7 @@ class Workflow:
             dest.rename(final_dest)
             ref = {'revision': revision, 'path': str(final_dest.relative_to(self.root)),
                    'files': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in final_dest.iterdir() if p.is_file()}}
+            if state['finalized'] != ref: state['closure'] = None
             state['finalized'] = ref; state['last_finalized'] = ref
             state['changes'] = {}
             return ref
@@ -464,6 +484,9 @@ class Workflow:
             if smoke - cases.keys():
                 raise ValueError('Unknown smoke case IDs')
             selected |= smoke
+            from task_lifecycle import required_cases
+            for issue in state['issues'].values():  # an open issue is closed only by a run planned after its triage
+                if issue['status'] not in ('closed', 'retired'): selected |= set(required_cases(issue)).intersection(cases)
             # Uncertain impact expands to all active cases, never silently narrows regression.
             if state['impacts'] and state['impacts'][-1].get('baseline_revision') == self.baseline(state):
                 impact = state['impacts'][-1]
@@ -480,6 +503,21 @@ class Workflow:
     def record_run(self, run_dir):
         from result_state import record_run
         return record_run(self, run_dir)
+
+    def retire_run(self, run, actor, reason):
+        """Mark a recorded run as lost or unusable. Its cases need a new run; it never yields a verified result again."""
+        if not actor or not isinstance(reason, str) or not reason.strip():
+            raise ValueError('Run retirement requires actor and reason')
+        def apply(state):
+            target = str(run)
+            resolved = str(safe_path(self.root / target).resolve()) if not any(r['run_id'] == target for r in state['runs']) else None
+            record = next((r for r in state['runs'] if r['run_id'] == target or (resolved and Path(r['run_dir']).resolve() == Path(resolved))), None)
+            if not record: raise ValueError('Unknown recorded run: ' + target)
+            if record.get('retirement'): return {'run_id': record['run_id'], 'retired': True}
+            record['retirement'] = {'actor': actor, 'reason': reason.strip(), 'seq': len(state['history']) + 1}
+            state['closure'] = None
+            return {'run_id': record['run_id'], 'retired': True}
+        return self.mutate('retire_run', apply)
 
     def issue_valid(self, state, issue, results):
         from task_lifecycle import change_valid, required_cases, proofs_unchanged
@@ -535,7 +573,7 @@ class Workflow:
         return {'feature': state['feature'], 'mode': state['config']['mode'], 'goal': goal,
                 'baseline_revision': self.baseline(state), 'next_action': action, 'unresolved_questions': unresolved,
                 'assumption_cases': assumptions, 'invalid_smoke_cases': invalid_smoke, 'run_sync': list(run_sync.values()),
-                'changes': state['changes'], 'outputs': state['finalized'],
+                'changes': state['changes'], 'outputs': state['finalized'] if self.finalized_valid(state) else None,
                 'cases': [{'id': k, 'case_revision': case_revision(c), 'context_revision': self.case_context(state, c),
                            'status': results.get(k, {}).get('status', 'Not test'), 'expected': c['expected']} for k, c in active.items()],
                 'issues': state['issues'], 'capabilities': {'requires_install': False, 'requires_login': False, 'executes_apps': False}}

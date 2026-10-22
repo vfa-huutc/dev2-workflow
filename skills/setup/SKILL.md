@@ -13,7 +13,9 @@ defaults; do not repeat questions already answered in this session.
 **Documents-only:** `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK init <feature> --goal <goal>`.
 If already initialized, use `resume`; never overwrite task state. This mode needs no project source, DB, app, browser,
 global project registry, installation or login. Prepare only requested documents and local artifacts, then return the
-engine's next action. Missing optional Python dependencies are reported, not installed automatically.
+engine's next action. Plugin scripts run with `uv run`: the first run of one fetches its declared Python dependency
+(openpyxl) into uv's cache — one-time, needs network — and nothing is installed into the project; on a machine that
+must stay offline, warm the cache once, then use `uv run --offline …`.
 
 **Runtime opt-in:** `attach-existing-local` records capabilities for an already prepared local runner;
 `managed-local` uses the legacy integration sections below only for explicitly authorized resources/actions.
@@ -31,8 +33,11 @@ Start with **one** command over every repo involved — it answers most of the l
 `uv run PLUGIN/scripts/detect.py <repo> [<repo> …] --json WS/qa/detect.json`
 (stack and commands, Node version sources, DB driver / ORM, AWS clients, env key names grouped by what make_env will do,
 CORS/origin keys, ports with a bind test, compose services, build tsconfig include, lint/test runners, CI steps,
-existing e2e). Then read only what it cannot tell: the auth/entry code, device guards, and the feature's own files.
-A port it reports `BUSY` or `privileged` must be changed in the overrides before anything starts.
+existing e2e). It reads key NAMES only and never prints values: hosts found in config values or source appear as
+`<redacted host N>` with scheme, port, count and file. Then read only what it cannot tell: the auth/entry code,
+device guards, and the feature's own files.
+A port it reports `BUSY`, `privileged` or `invalid` must be changed in the overrides before anything starts; `unknown`
+means the bind test could not run (sandbox) — check the port by hand.
 Its **Gaps** list is what it could not settle: work through **every** line (read the code it points at) and record
 the outcome in the confirmation table — an env key read in code but in no env file goes into the overrides with a local
 or dead value (else the code's default, maybe a real URL, is used); a hard-coded host is either never reached by the
@@ -87,7 +92,8 @@ still apply; do not suggest a blanket exemption merely because this plugin gener
     Django…) → `migrate-cmds.sh` as `WS/qa/migrate.sh` + `db.migrate_cmds` in config + the engine's
     `PLUGIN/templates/db/<type>/docker-compose.yml` as `WS/qa/docker-compose.db.yml` (fill `<project-slug>`);
   - `localstack-init.cjs` → `WS/qa/db/` only if the app uses AWS (buckets, SES, Secrets Manager, SSM from `parameters.json`);
-  - `make_env.py` (run from PLUGIN) builds each `WS/qa/<app>.local.env` from `WS/qa/<app>.overrides.env`;
+  - `make_env.py` builds each `WS/qa/<app>.local.env` from `WS/qa/<app>.overrides.env`; it is self-contained (stdlib
+    only), so run it from `PLUGIN/templates/stack/` or from a copy in `WS/qa/` — both work, no plugin import needed;
   - **which DB container**: SQL Server and LocalStack are heavy, so they run once per machine in the **shared stack**
     (`docker-compose.yml`, `mssql.conf`, `stack-certs.sh`, `stack.env.example` → `<WS parent>/_stack/`, skip if it
     exists; fill `stack.env` (chmod 600), run `stack-certs.sh`; each project uses its own databases on it). Every other
@@ -95,8 +101,9 @@ still apply; do not suggest a blanket exemption merely because this plugin gener
     `WS/qa/docker-compose.db.yml` (ports bound to 127.0.0.1, free ports chosen so nothing clashes — check a port with a
     bind test, `python3 -c "import socket;socket.socket().bind(('127.0.0.1',PORT))"`; `lsof` misses ports held by launchd). Never reuse a
     container the dev runs for development (e.g. their own `*-dev` DB).
-- Local app configuration: obtain variable names only from approved example/schema files or redacted user input;
-  never search/read real secret files or dump environment values. The user supplies isolated runtime values.
+- Local app configuration: variable names come from step 1 (`detect.py` reads key NAMES only and never prints values,
+  also over `.env*` / `*.tfvars`), approved example/schema files or redacted user input; never dump environment values
+  or copy a real value by hand. The user supplies isolated runtime values.
   Apps that keep endpoints in config files (.NET `appsettings*.json`, Spring `application*.yml|properties`) also pass
   those files to `make_env.py --config`: their keys are neutralised through the env vars that override them (key names
   only, never values), and every DB connection key it warns about goes into the overrides.

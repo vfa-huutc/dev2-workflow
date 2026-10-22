@@ -106,7 +106,8 @@ run again before anything is collected.
 Per-test state outside the DB (rate-limit counters, caches, queues) → reset it in the spec's `beforeEach` with the
 command `qa/profile.md` lists under "Reset hooks".
 Script fixes from the fix plan go into a **re-run pass** (top): `PW_PASS=-pass<n> … playwright test -g "<ids>"` in the
-same run folder (each pass keeps its own evidence; `collect` merges them, newest result per TC wins). Never a new run
+same run folder (each pass keeps its own evidence; `collect` merges them in pass order, the highest pass's result per TC
+wins; any other `pw-report*.json` name is refused). Never a new run
 folder for a few cases: without `--only` every other case becomes `Not test`, with it the run is a subset report-deploy
 never publishes (engine task: a new plan selects exactly the retest cases instead). Script fixes may change locators,
 waits and seed data — **never** an expectation's text or the strength of its assertion. List them in `$RUN/notes.md`.
@@ -138,8 +139,10 @@ verification. The verifier JSON must use `schema_version:2`, matching `run_id`/`
 change. A strict engine gate is not proof that host subagent dispatch has been tested.
 More than 25 OK/Flaky cases → one verifier per group of about 25 (cases of one spec item together), all dispatched in one
 message, each with its case ids and its own output `$RUN/verdicts-<n>.json`; apply them together:
-`uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts-*.json` (a packet names only the cases it judged; a later
-file wins per case; every packet carries the current `run_revision`).
+`uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts-1.json $RUN/verdicts-2.json …` — list this pass's packets
+explicitly, never a glob: it would also pick up packets of an earlier `run_revision`, which are refused (a packet names only
+the cases it judged; batches are disjoint — two packets judging one case differently are refused — and every packet carries
+the current `run_revision`).
 One verifier per pass: its Pending cases stay Pending in this report (never OK without evidence); the missing
 evidence goes into the fix plan (step 7b).
 **Re-run pass**: collect kept the verdicts of the cases that did not change and dropped those of the re-run cases.
@@ -147,6 +150,9 @@ Dispatch the verifier for the re-run cases that are now OK/Flaky only, output `$
 the current `run_revision`; older packets are refused) and apply it: a re-run case without its own verdict stays `Pending`.
 Engine task: then `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK record-run $RUN` and `resume`.
 Late verdicts and metadata edits keep the execution's original order and cannot supersede a newer failure.
+A superseded run directory that was lost, or whose evidence changed beyond repair, is retired explicitly —
+`uv run PLUGIN/scripts/workflow_cli.py --workspace TASK retire-run <run id or dir> --actor <human> --reason "…"` — its cases
+become Pending for a new selection and never count as OK again.
 If resume returns `reconcile_run`, inspect its `run_sync` paths/reasons: repair changed evidence or collect/verify the
 current execution, then record that directory again. Manual OK cannot bypass this gate. A stale baseline/selection
 requires a new current plan/run. After patch approval, verify the entire bound primary/downstream/smoke scope.
@@ -176,16 +182,18 @@ Expected column and commit them on their branch (do not commit unless the dev as
 - Print the **Outputs** block (conventions): run folder, `results.json`, evidence folder `report/evidence/<TC id>/`,
   local report `report/index.html` + preview URL, `fix-plan.md`, generated spec files in the repo
   (`tests/e2e-playwright/specs/<feature>/`), `notes.md`.
-- **Stop here** and ask one question: **"Reviewed — publish now?"** (review the report and the fix plan: NG / Pending /
-  Not test / Flaky reasons and causes, evidence of a few OK cases; a report with NG / Pending is deployable — the fix plan
-  says what happens next):
+- Legacy feature — **stop here** and ask one question: **"Reviewed — publish now?"** (review the report and the fix plan:
+  NG / Pending / Not test / Flaky reasons and causes, evidence of a few OK cases; a report with NG / Pending is deployable —
+  the fix plan says what happens next):
   - publish → `uv run PLUGIN/scripts/status.py run $RUN reviewed`, then `/dev2-workflow:report-deploy` — this answer is
     its publish OK (Cloudflare, VFA account, behind Access);
   - reviewed, publish later → `status.py run $RUN reviewed` only;
   - not yet / something to fix → leave it; script fixes go into a re-run pass.
   A subset run is never published: ask only whether it is reviewed. Never deploy from this skill, and publication never
   substitutes for engine completion.
-- Engine task: follow `resume` — resolve issues/retest or complete manual evidence as `local-workflow.md` defines (no
+- Engine task — ask only **"Reviewed?"** (`status.py run $RUN reviewed` on yes). Publication is a separate user request
+  handled by report-deploy once `resume` says `close_local`/`done_local`; never offer it here. Then follow `resume` —
+  resolve issues/retest or complete manual evidence as `local-workflow.md` defines (no
   app/source patch is applied by the engine). When `next_action` is `close_local`, obtain review and call
   `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK close --actor <human>`. Close writes local completion
   HTML/summary and an Excel result export independently of publication. Show writeback skips/stale history and

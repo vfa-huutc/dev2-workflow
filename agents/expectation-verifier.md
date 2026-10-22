@@ -14,6 +14,11 @@ For every case with `execution_status` equal to `OK` or `Flaky` (its current `st
 - An expectation is **confirmed** only if the evidence visibly shows it (the exact message on the screenshot, the row
   change in the DB diff, the call in native-calls…). An assertion having passed is not enough on its own.
 - Ignore videos/traces unless a still image is missing.
+- An evidence entry with `missing: true` or `local_only: true` has no file under `report/evidence/`: whatever it was
+  meant to show is unconfirmed, and a case without an `attempt: "final"` evidence file cannot be confirmed at all
+  (a Flaky case's failed-attempt evidence does not show the passing execution).
+- Split run: the batches are disjoint. Judge only the ids you were given and name no other case — the collector
+  refuses two packets that judge one case differently, whichever was written later.
 
 Output JSON only:
 `{"schema_version":2,"run_id":"<from results>","run_revision":"<from results>","cases":[

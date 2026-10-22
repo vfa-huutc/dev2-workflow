@@ -4,6 +4,22 @@ from pathlib import Path
 from contracts import case_revision, content_hash, SPEC_ID
 
 CATEGORIES = ('product_defect', 'test_defect', 'spec_ambiguity', 'environment_blocked', 'manual')
+TRIAGE_FIELDS = ('id', 'category', 'owner', 'reason', 'cases', 'evidence')
+PROPOSAL_FIELDS = ('author', 'summary', 'changes', 'acceptance', 'baseline_revision', 'retired_cases',
+                   'retirement_reason', 'impact_id')
+MANUAL_FIELDS = ('id', 'case_revision', 'context_revision', 'actor', 'verdict', 'expectations', 'note')
+
+
+def text(value):
+    return value.strip() if isinstance(value, str) else ''
+
+
+def fields(data, allowed, what):
+    """Client JSON never writes engine-owned keys (status, retest, reviews, revisions)."""
+    if not isinstance(data, dict): raise ValueError(what + ' input must be an object')
+    extra = sorted(set(data) - set(allowed))
+    if extra: raise ValueError(what + ' does not accept: ' + ', '.join(extra))
+    return {k: copy.deepcopy(data[k]) for k in allowed if k in data}
 
 
 def required_cases(issue):
@@ -69,15 +85,19 @@ def impact(flow, mapping, changed_modules):
 
 
 def triage(flow, data):
+    data = fields(data, TRIAGE_FIELDS, 'Triage')
     def apply(state):
-        if data.get('category') not in CATEGORIES or not data.get('id') or not data.get('owner') or not data.get('reason'):
+        if data.get('category') not in CATEGORIES or not text(data.get('id')) or not text(data.get('owner')) or not text(data.get('reason')):
             raise ValueError('Triage requires id, category, owner and reason')
         if data['id'] in state['issues']: raise ValueError('Issue already exists')
         cases = flow.active_cases(state)
-        if not data.get('cases') or set(data['cases']) - cases.keys(): raise ValueError('Issue requires known active cases')
-        if not data.get('evidence'): raise ValueError('Triage requires local evidence')
-        record = {**copy.deepcopy(data), 'status': 'open', 'baseline_revision': flow.baseline(state),
-                  'evidence': [flow.file_reference(flow.root / p) for p in data['evidence']]}
+        if not isinstance(data.get('cases'), list) or not data['cases'] or set(data['cases']) - cases.keys():
+            raise ValueError('Issue requires known active cases')
+        if not isinstance(data.get('evidence'), list) or not data['evidence']: raise ValueError('Triage requires local evidence')
+        # Closure needs verified results from a selection planned after this triage (and manual checks after it).
+        record = {**data, 'status': 'open', 'baseline_revision': flow.baseline(state),
+                  'evidence': [flow.file_reference(flow.root / p) for p in data['evidence']],
+                  'triage_seq': len(state['history']) + 1, 'retest_from_plan': len(state['plans'])}
         state['issues'][data['id']] = record
         state['closure'] = None
         return record
@@ -85,16 +105,17 @@ def triage(flow, data):
 
 
 def proposal(flow, issue_id, data):
+    data = fields(data, PROPOSAL_FIELDS, 'Proposal')
     def apply(state):
         issue = state['issues'][issue_id]
-        if not data.get('author') or not data.get('summary') or not data.get('changes') or not data.get('acceptance'):
+        if not text(data.get('author')) or not text(data.get('summary')) or not data.get('changes') or not data.get('acceptance'):
             raise ValueError('Proposal needs author, summary, changes and acceptance criteria')
         if data.get('baseline_revision') != flow.baseline(state): raise ValueError('Stale proposal baseline')
         active = flow.active_cases(state)
         retired = sorted(set(issue['cases']) - active.keys())
         if not set(issue['cases']).intersection(active):
             raise ValueError('All primary cases are obsolete; retire the issue explicitly')
-        if retired and (data.get('retired_cases') != retired or not data.get('retirement_reason', '').strip()):
+        if data.get('retired_cases', []) != retired or (retired and not text(data.get('retirement_reason'))):
             raise ValueError('Proposal must explicitly acknowledge retired_cases and retirement_reason')
         scope = set(issue['cases']).intersection(active) | set(state['config'].get('smoke_cases', []))
         impact_evidence = []
@@ -109,7 +130,7 @@ def proposal(flow, issue_id, data):
         if issue.get('proposal'):
             issue.setdefault('history', []).append({k: copy.deepcopy(issue[k]) for k in
                 ('proposal', 'proposal_revision', 'proposal_review', 'patch', 'patch_review', 'retest', 'closure') if k in issue})
-        issue['proposal'] = copy.deepcopy(data)
+        issue['proposal'] = data
         issue['proposal_revision'] = content_hash(data)
         issue['proposed_retest_cases'] = sorted(scope)
         issue['impact_evidence'] = impact_evidence
@@ -122,17 +143,23 @@ def proposal(flow, issue_id, data):
 
 def review(flow, issue_id, stage, data):
     if stage not in ('proposal', 'patch'): raise ValueError('Review stage must be proposal or patch')
+    data = fields(data, ('revision', 'actor', 'reason', 'decision', 'evidence'), 'Review')
     def apply(state):
         issue = state['issues'][issue_id]
+        if not issue.get('proposal'): raise ValueError('No proposal to review; submit one first')
+        if stage == 'patch' and not issue.get('patch'): raise ValueError('No patch to review; attach one first')
         target = issue['proposal_revision'] if stage == 'proposal' else issue['patch']['revision']
         author = issue['proposal']['author'] if stage == 'proposal' else issue['patch_author']
-        if data.get('revision') != target or not data.get('actor') or data['actor'] == author or not data.get('reason'):
+        if data.get('revision') != target or not text(data.get('actor')) or data['actor'] == author or not text(data.get('reason')):
             raise ValueError('Review needs exact revision, reason and independent reviewer')
         if data.get('decision') not in ('approved', 'rejected'): raise ValueError('Invalid review decision')
         if issue['proposal']['baseline_revision'] != flow.baseline(state): raise ValueError('Proposal is stale')
         if stage == 'patch' and not flow.reference_valid(issue['patch']): raise ValueError('Patch changed after submission')
         if not data.get('evidence'): raise ValueError('Review requires a local review artifact')
         issue[stage + '_review'] = {**data, 'evidence': flow.file_reference(flow.root / data['evidence'])}
+        # Any new review decision replaces the retest binding; only an approval below installs one.
+        issue.pop('retest', None)
+        if stage == 'proposal': issue.pop('patch_review', None)
         if stage == 'patch' and data['decision'] == 'approved':
             if not issue.get('proposed_retest_cases'):
                 raise ValueError('Proposal lacks a bound retest scope; submit a new proposal first')
@@ -172,43 +199,63 @@ def attach_patch(flow, issue_id, path, actor):
 
 
 def manual(flow, data):
+    data = fields(data, MANUAL_FIELDS, 'Manual verification')
     def apply(state):
+        if data.get('id') not in flow.active_cases(state): raise ValueError('Manual verification needs an active case id')
         c = flow.active_cases(state)[data['id']]
         if data.get('case_revision') != case_revision(c) or data.get('context_revision') != flow.case_context(state, c):
             raise ValueError('Stale manual verification')
-        if not data.get('actor') or data.get('verdict') != 'confirmed': raise ValueError('Manual confirmation needs actor and confirmed verdict')
+        if not text(data.get('actor')) or data.get('verdict') != 'confirmed': raise ValueError('Manual confirmation needs actor and confirmed verdict')
         current = flow.latest_results(state).get(c['id'], {})
         if current.get('reconcile_required'):
             raise ValueError('Reconcile the collected run with record-run before manual verification')
         if current.get('status') in ('NG', 'Flaky'):
             raise ValueError('Cannot override an automated NG/Flaky with manual OK; triage and retest first')
         exps = data.get('expectations', [])
-        if [e.get('text') for e in exps] != c['expected'] or any(e.get('verdict') != 'confirmed' or not e.get('evidence') for e in exps):
+        if (not isinstance(exps, list) or any(not isinstance(e, dict) for e in exps) or [e.get('text') for e in exps] != c['expected']
+                or any(e.get('verdict') != 'confirmed' or not isinstance(e.get('evidence'), list) or not e['evidence'] for e in exps)):
             raise ValueError('Every Expected line needs explicit confirmation and evidence')
         evidence = [flow.file_reference(flow.root / p) for e in exps for p in e['evidence']]
-        state['manual'][c['id']] = {**copy.deepcopy(data), 'evidence': evidence, 'seq': len(state['history']) + 1}
+        state['manual'][c['id']] = {**data, 'evidence': evidence, 'seq': len(state['history']) + 1}
         state['closure'] = None
         return {'status': 'OK', 'origin': 'Manual'}
     return flow.mutate('manual_verification', apply)
 
 
+def verified_after_triage(state, issue, result):
+    """Recovery is proven only by a selection planned after the triage, or a manual check made after it."""
+    if result.get('origin') == 'Manual':
+        return result.get('seq', 0) > issue.get('triage_seq', 0)
+    plans = [p['selection_id'] for p in state['plans']]
+    return result.get('selection_id') in plans and plans.index(result['selection_id']) >= issue.get('retest_from_plan', 0)
+
+
 def close_issue(flow, issue_id, actor, reason):
     def apply(state):
         issue = state['issues'][issue_id]
-        if not actor or not reason: raise ValueError('Closure needs actor and reason')
+        if not text(actor) or not text(reason): raise ValueError('Closure needs actor and reason')
+        if issue['status'] == 'retired': raise ValueError('A retired issue cannot be closed')
         if not proofs_unchanged(flow, issue): raise ValueError('Issue, review or patch evidence changed')
         if issue['category'] in ('product_defect', 'test_defect'):
             if not change_valid(flow, state, issue):
                 raise ValueError('Proposal/patch approval is stale or changed; propose and review against the current baseline')
+        elif issue.get('retest'):
+            retest, review = issue['retest'], issue.get('proposal_review', {})
+            if (retest.get('baseline_revision') != flow.baseline(state) or review.get('decision') != 'approved'
+                    or retest.get('review') != review or not flow.reference_valid(review.get('evidence'))):
+                raise ValueError('Reviewed scope is stale or its approval was withdrawn; propose and review again')
         if issue['category'] == 'spec_ambiguity':
             if flow.describe(state)['unresolved_questions']: raise ValueError('Questions are unresolved')
         if not flow.approval_valid(state, 'audit'): raise ValueError('Current testcase audit approval is required')
         results = flow.latest_results(state); active = flow.active_cases(state)
         scope = required_cases(issue)
-        if any(k not in active or results.get(k, {}).get('status') != 'OK' for k in scope):
-            raise ValueError('Affected cases still require verified retest/manual completion')
+        if any(k not in active or results.get(k, {}).get('status') != 'OK' or not verified_after_triage(state, issue, results[k]) for k in scope):
+            raise ValueError('Affected cases still require verified retest/manual completion after the triage')
+        closure = {'actor': actor, 'reason': reason, 'contexts': {k: flow.case_context(state, active[k]) for k in scope}}
+        if issue['status'] == 'closed' and issue.get('closure') == closure:
+            return {'status': 'closed'}
         issue['status'] = 'closed'
-        issue['closure'] = {'actor': actor, 'reason': reason, 'contexts': {k: flow.case_context(state, active[k]) for k in scope}}
+        issue['closure'] = closure
         state['closure'] = None
         return {'status': 'closed'}
     return flow.mutate('close_issue', apply)
@@ -217,9 +264,10 @@ def close_issue(flow, issue_id, actor, reason):
 def retire_issue(flow, issue_id, actor, reason, revision):
     """Withdraw a no-longer-applicable issue without erasing its evidence or history."""
     def apply(state):
-        if not actor or not reason.strip() or revision != flow.baseline(state):
+        if not text(actor) or not text(reason) or revision != flow.baseline(state):
             raise ValueError('Retirement requires actor, reason and exact baseline revision')
         issue = state['issues'][issue_id]
+        if issue['status'] == 'retired': return {'status': 'retired'}
         cases = {c['id']: c for c in flow.input(state, 'cases', {'cases': []})['cases']}
         if any(k not in cases or not cases[k].get('obsolete') for k in issue['cases']):
             raise ValueError('Only issues whose primary cases are all obsolete can be retired')

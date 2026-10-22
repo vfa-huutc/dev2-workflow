@@ -43,8 +43,11 @@ nothing to wait for (engine: `questions: []` proceeds without a client-answer ch
    hold yet (new or changed; the client may leave the status `Open`) — `status.py next` lists them as `answers_new`.
    If the client answered in their own workbook instead, read it with `uv run PLUGIN/scripts/spec_diff.py --dump <file>`
    (cells, comments, shapes, struck text) and copy each answer into `qa.json` against its Q id. When that Q already has an
-   answer cell in `QA_<feature>.xlsx`, add `answer_update: {actor, reason}` to the question so the writer replaces the cell
-   with history instead of refusing the conflict.
+   answer cell in `QA_<feature>.xlsx`, add `answer_update: {actor, reason, replaces: "<the workbook answer being replaced>"}`
+   to the question so the writer replaces the cell with history instead of refusing the conflict. It is one-shot: once
+   applied it is a no-op, and if the client has since typed a newer answer the same update is refused again — read first.
+   The writer also refuses an export when the client cleared an answer cell or edited a question cell: read the workbook,
+   merge, then export. Columns are found by header text, so a client may add columns; a missing header is refused.
 2. Classify each answer (conventions `qa-answers-<date>.md`): its `class` (decided / pending / dropped / conflict) and,
    against its `assumption`, **confirms** / **contradicts** / **partial** (quote the answer), stored as
    `resolution`. A workbook's `artifact_metadata.needs_reconfirmation` means the answer belongs to an older question:

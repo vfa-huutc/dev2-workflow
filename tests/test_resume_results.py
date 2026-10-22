@@ -3,6 +3,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 from contracts import atomic_write_json
 from test_workflow import JourneyFixture
 import run_results
+import workflow_cli
 
 
 class ResumeResultsTests(JourneyFixture):
@@ -32,7 +34,7 @@ class ResumeResultsTests(JourneyFixture):
         test['results'][0]['status'] = 'failed' if failed else 'passed'
         if failed:
             test['results'][0]['steps'][0]['error'] = {'message': 'Synthetic retest mismatch'}
-        atomic_write_json(run / 'pw-report-rerun1.json', report)
+        atomic_write_json(run / 'pw-report-pass2.json', report)
         with contextlib.redirect_stdout(io.StringIO()):
             run_results.collect(run, run / 'cases.json', run / 'meta.json')
 
@@ -159,7 +161,7 @@ class ResumeResultsTests(JourneyFixture):
             self.flow.record_run(old)
         self.assertEqual(self.current()['TC-mock-0001']['status'], 'NG')
         # Recovery: drop the extra pass, then collect and verify the recorded execution again.
-        (old / 'pw-report-rerun1.json').unlink()
+        (old / 'pw-report-pass2.json').unlink()
         with contextlib.redirect_stdout(io.StringIO()):
             run_results.collect(old, old / 'cases.json', old / 'meta.json')
         self.confirm(old)
@@ -313,6 +315,43 @@ class ResumeResultsTests(JourneyFixture):
 
     def test_prior_baseline_changed_evidence_recovers_with_current_retest(self):
         self.recover_prior_baseline('changed_evidence')
+
+    def test_lost_superseded_run_is_retired_explicitly(self):
+        self.prepare(); old = self.run_mock(); self.run_mock()
+        old_id = self.flow.load()['runs'][0]['run_id']
+        os.rename(old, old.with_name('r1-moved'))
+        self.assertEqual(self.flow.resume()['next_action'], 'reconcile_run')
+        with self.assertRaisesRegex(ValueError, 'reconcile_run'): self.flow.plan('full')
+        with self.assertRaisesRegex(ValueError, 'reason'): self.flow.retire_run(old_id, 'qa', ' ')
+        with self.assertRaisesRegex(ValueError, 'Unknown recorded run'): self.flow.retire_run(str(old.with_name('r9')), 'qa', 'Lost')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            workflow_cli.main(['--workspace', str(self.root), 'retire-run', str(old), '--actor', 'qa', '--reason', 'Directory lost'])
+        self.assertEqual(json.loads(out.getvalue()), {'run_id': old_id, 'retired': True})
+        self.assertEqual(self.flow.resume()['next_action'], 'close_local')  # the newer run still proves both cases
+        newest = self.run_mock()
+        self.assertEqual(self.flow.retire_run(newest, 'qa', 'Environment was wrong; results discarded'), {'run_id': self.flow.load()['runs'][-1]['run_id'], 'retired': True})
+        current = self.current()
+        self.assertEqual({k: (v['status'], v.get('retest_required')) for k, v in current.items()},
+                         {'TC-mock-0001': ('Pending', True), 'TC-mock-0002': ('Pending', True)})  # never OK again
+        with self.assertRaisesRegex(ValueError, 'was retired'): self.flow.record_run(newest)
+        self.assertEqual(self.flow.resume()['next_action'], 'review_results')
+        self.assertEqual(self.flow.plan('affected')['selected'], ['TC-mock-0001', 'TC-mock-0002'])
+
+    def test_malformed_results_file_needs_reconciliation_not_a_crash(self):
+        self.prepare(); run = self.run_mock()
+        for text in ('null', '[]', '"x"', '{"cases": null}', '{"cases": [1]}'):
+            (run / 'results.json').write_text(text)
+            self.assertEqual(self.flow.resume()['next_action'], 'reconcile_run', text)
+
+    def test_missing_snapshot_is_restored_by_record_run(self):
+        self.prepare(); run = self.run_mock()
+        snapshot = self.root / self.flow.load()['runs'][0]['snapshot']['path']
+        snapshot.unlink()
+        self.assertEqual(self.flow.resume()['next_action'], 'reconcile_run')
+        self.assertFalse(self.flow.record_run(run)['recorded'])
+        self.assertTrue(snapshot.exists())
+        self.assertEqual(self.flow.resume()['next_action'], 'close_local')
 
 
 if __name__ == '__main__':

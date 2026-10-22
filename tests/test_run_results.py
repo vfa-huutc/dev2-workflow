@@ -15,7 +15,7 @@ def res(status, steps=(), attachments=(), error=None):
 
 
 def main():
-    d = Path(tempfile.mkdtemp(prefix="dev2-results-", dir="/private/tmp"))
+    d = Path(tempfile.mkdtemp(prefix="dev2-results-")).resolve()
     shot = d / "shot.png"; shot.write_bytes(b"png")
     body = base64.b64encode(b'["connectSecApp://x"]').decode()
     report = {"suites": [{"specs": [], "suites": [{"specs": [
@@ -70,14 +70,14 @@ def main():
     import os, time
     rerun = {"suites": [{"specs": [{"title": "TC-buy-0003 ng", "tests": [{"status": "expected", "annotations": [], "results": [
         res("passed", [("EXP: Error screen", False)])]}]}]}]}
-    (run / "pw-report-rerun1.json").write_text(json.dumps(rerun))
-    os.utime(run / "pw-report-rerun1.json", (time.time() + 5, time.time() + 5))
+    (run / "pw-report-pass2.json").write_text(json.dumps(rerun))
+    os.utime(run / "pw-report-pass2.json", (time.time() + 5, time.time() + 5))
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.collect(run, d / "cases.json")
     by = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
     assert by["TC-buy-0003"]["status"] == "Pending" and by["TC-buy-0003"]["execution_status"] == "OK", by["TC-buy-0003"]
     assert by["TC-buy-0004"]["status"] == "Pending" and by["TC-buy-0004"]["execution_status"] == "Flaky"
-    (run / "pw-report-rerun1.json").unlink()
+    (run / "pw-report-pass2.json").unlink()
     (run / "report/evidence/TC-buy-0001/stale.png").write_bytes(b"old")   # left over from an earlier collect
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.collect(run, d / "cases.json")
@@ -142,6 +142,19 @@ def main():
     res2 = json.loads((run / "results.json").read_text()); got = {c["id"]: c for c in res2["cases"]}
     assert got["TC-buy-0001"]["status"] == "OK" and got["TC-buy-0004"]["status"] == "Pending" and "mail cut off" in got["TC-buy-0004"]["reason"]
     assert {Path(f).name for f in res2["verifier"]["files"]} >= {"v1.json", "v2.json"}, res2["verifier"]  # every packet of this revision is kept
+    # two packets judging one case differently are refused whatever their mtime order; an identical duplicate is fine
+    (d / "v3.json").write_text(json.dumps(packet("TC-buy-0001", verdict="unconfirmed", reason="screen cut off")))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_results.verdicts(run, [d / "v3.json", d / "v1.json"])
+        raise AssertionError("conflicting packets must be refused")
+    except ValueError as e:
+        assert all(x in str(e) for x in ("TC-buy-0001", "v1.json", "v3.json", "mtime")), e
+    assert json.loads((run / "results.json").read_text())["cases"] == res2["cases"]  # nothing of the refused apply landed
+    (d / "v1-copy.json").write_text((d / "v1.json").read_text())
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.verdicts(run, [d / "v1-copy.json", d / "v1.json"])
+    assert {c["id"]: c["status"] for c in json.loads((run / "results.json").read_text())["cases"]}["TC-buy-0001"] == "OK"
     # a re-run pass changes only the cases it ran: they lose their verdict, the rest keep it; stale packets are refused
     pass2 = {"suites": [{"specs": [{"title": "TC-buy-0004 flaky", "tests": [{"status": "expected", "annotations": [], "results": [
         res("passed", [("EXP: Error screen", False)], [{"name": "screenshot", "path": str(shot)}])]}]}]}]}
@@ -153,6 +166,18 @@ def main():
     assert got["TC-buy-0001"]["status"] == "OK" and got["TC-buy-0001"]["verified"] == "confirmed"
     assert got["TC-buy-0004"]["status"] == "Pending" and got["TC-buy-0004"]["execution_status"] == "OK"
     assert got["TC-buy-0004"]["pass"] == "pw-report-pass2.json" and "verified" not in got["TC-buy-0004"]  # verdict dropped with the re-run
+    # the packets listed under verifier judged the old revision: they are provenance now, not this revision's files
+    assert res3["verifier"]["files"] == [] and {Path(f).name for f in res3["verifier"]["previous"]["files"]} >= {"v1.json", "v2.json"}, res3["verifier"]
+    # only pw-report.json / pw-report-pass<n>.json are passes: another name cannot sort itself in as the newest result
+    (run / "pw-report-rerun1.json").write_text(json.dumps(rerun))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_results.collect(run, d / "cases.json")
+        raise AssertionError("unknown pass report names must be refused")
+    except ValueError as e:
+        assert "pw-report-rerun1.json" in str(e), e
+    (run / "pw-report-rerun1.json").unlink()
+    assert json.loads((run / "results.json").read_text()) == res3 and not list((run / "report").glob("evidence.*"))  # untouched, no tmp tree
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             run_results.verdicts(run, [d / "v1.json", d / "v2.json"])  # packets of the previous revision
@@ -163,11 +188,14 @@ def main():
     (d / "v-pass2.json").write_text(json.dumps(packet("TC-buy-0004")))
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.verdicts(run, [d / "v-pass2.json"])
-    got = {c["id"]: c for c in json.loads((run / "results.json").read_text())["cases"]}
+    res4 = json.loads((run / "results.json").read_text()); got = {c["id"]: c for c in res4["cases"]}
     assert got["TC-buy-0004"]["status"] == "OK" and got["TC-buy-0001"]["status"] == "OK", got
-    # subset run (--only): other cases are ignored, not Not test and not quarantined; coverage speaks only for their items
+    assert [Path(f).name for f in res4["verifier"]["files"]] == ["v-pass2.json"] and "previous" in res4["verifier"], res4["verifier"]
+    # subset run (--only): other cases are ignored, not Not test and not quarantined; coverage speaks only for their items,
+    # and an item shared with a case outside the subset is covered through the subset case, not an unknown reference
     (d / "trace.json").write_text(json.dumps({"items": [{"id": "S-1", "title": "a", "tc": ["TC-buy-0001"]},
-                                                        {"id": "S-2", "title": "b", "tc": ["TC-buy-0006"]}]}))
+                                                        {"id": "S-2", "title": "b", "tc": ["TC-buy-0006"]},
+                                                        {"id": "S-3", "title": "c", "tc": ["TC-buy-0001", "TC-buy-0006"]}]}))
     sub = d / "run-sub"; sub.mkdir(); (sub / "pw-report.json").write_text(json.dumps(report))
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.main(["collect", str(sub), str(d / "cases.json"), "--only", "TC-buy-0001,TC-buy-0003,TC-buy-0009"])  # 0009 obsolete
@@ -176,7 +204,17 @@ def main():
     assert [c["id"] for c in subset["cases"]] == ["TC-buy-0001", "TC-buy-0003"] and subset["only"] == ["TC-buy-0001", "TC-buy-0003"]
     assert not subset["quarantined"], subset["quarantined"]
     page = (sub / "report/index.html").read_text()
-    assert "Spec coverage (subset run: 2 cases)" in page and "1/1 spec items" in page, page[page.find("Spec coverage"):][:200]
+    assert "Spec coverage (subset run: 2 cases)" in page and "2/2 spec items" in page, page[page.find("Spec coverage"):][:200]
+    assert "Unknown case references (0)" in page, page[page.find("Unknown case"):][:80]
+    # a blank --only or one naming only obsolete cases never collects (no silent full run, no empty results)
+    for bad, msg in (("", "empty"), (" , ", "empty"), ("TC-buy-0009", "nothing to collect")):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_results.main(["collect", str(sub), str(d / "cases.json"), "--only", bad])
+            raise AssertionError(f"--only {bad!r} must not collect")
+        except ValueError as e:
+            assert msg in str(e), (bad, e)
+    assert json.loads((sub / "results.json").read_text()) == subset
     print("ok")
 
 

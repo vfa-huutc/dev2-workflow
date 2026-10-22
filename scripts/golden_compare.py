@@ -110,8 +110,11 @@ def prepare(case_dir, scratch, reference=None):
         for name in drop:
             if name in wb.sheetnames:
                 del wb[name]
-        wb.save(scratch / "reference.xlsx")
-        print(f"reference without {drop}: {(scratch / 'reference.xlsx').resolve()}")
+        if not wb.sheetnames:  # the golden sheet was the whole reference: nothing is left to give the generator
+            print(f"reference has no sheet left without {drop}: reference.xlsx not written, generate without one")
+        else:
+            wb.save(scratch / "reference.xlsx")
+            print(f"reference without {drop}: {(scratch / 'reference.xlsx').resolve()}")
 
 
 def score(case_dir, scratch, match_paths, max_drop=0.05, plugin_rev=None, accept=False):
@@ -120,10 +123,13 @@ def score(case_dir, scratch, match_paths, max_drop=0.05, plugin_rev=None, accept
     if not (scratch / "cases.json").exists():
         sys.exit(f"no cases.json in {scratch}: run testcase-gen on it first")
     generated = {c["id"] for c in json.loads((scratch / "cases.json").read_text())["cases"] if not c.get("obsolete")}
-    rows = {}
+    rows, source = {}, {}
     for path in [match_paths] if isinstance(match_paths, (str, Path)) else match_paths:  # one file per matcher when split
         text = Path(path).read_text()
-        rows.update({m["id"]: m for m in json.loads(text[text.index("{"): text.rindex("}") + 1])["golden"]})
+        for m in json.loads(text[text.index("{"): text.rindex("}") + 1])["golden"]:
+            if m["id"] in rows:  # two matchers judged the same row: the split overlapped, neither verdict can be trusted
+                sys.exit(f"two verdicts for {m['id']}: {source[m['id']]} and {path}; give each matcher disjoint golden ids")
+            rows[m["id"]], source[m["id"]] = m, path
     missing_ids = sorted(set(golden) - set(rows), key=lambda x: golden[x]["row"])
     if missing_ids:
         sys.exit(f"match.json has no verdict for {len(missing_ids)} golden cases: {missing_ids[:10]}")
@@ -133,7 +139,7 @@ def score(case_dir, scratch, match_paths, max_drop=0.05, plugin_rev=None, accept
     in_spec = [g for g in golden if not rows[g].get("out_of_spec")]
     matched = [g for g in in_spec if rows[g].get("cases")]
     missed = [g for g in in_spec if not rows[g].get("cases")]
-    caught = [g for g in missed if rows[g].get("audit")]
+    caught = [g for g in missed if str(rows[g].get("audit") or "").strip()]  # " " is no finding
     used = {t for m in rows.values() for t in m.get("cases") or []}
     ratio = lambda a, b: round(len(a) / len(b), 3) if b else None
     s = {"date": datetime.datetime.now().isoformat(timespec="seconds"), "plugin_rev": plugin_rev,
@@ -144,9 +150,14 @@ def score(case_dir, scratch, match_paths, max_drop=0.05, plugin_rev=None, accept
     history = case_dir / "history.jsonl"
     prev = [json.loads(l) for l in history.read_text().splitlines() if l.strip()] if history.exists() else []
     drops = []
-    # the baseline is the last run that did not regress, so a re-run after a flagged drop is judged against the good one
-    base = next((h for h in reversed(prev) if not h.get("regression")), None)
+    if s["recall"] is None:
+        print("warning: recall is null — every golden case is out_of_spec, so this run measured nothing (check the matcher)")
+    # the baseline is the last run that did not regress and measured something, so a re-run after a flagged drop is
+    # judged against the good one and a null-recall run never becomes the yardstick
+    base = next((h for h in reversed(prev) if not h.get("regression") and h.get("recall") is not None), None)
     if base:
+        if s["recall"] is None:
+            drops.append(f"recall {base['recall']} -> null (every golden case marked out_of_spec)")
         for k in ("recall", "audit_catch"):
             if base.get(k) is not None and s[k] is not None and base[k] - s[k] > max_drop:
                 drops.append(f"{k} {base[k]} -> {s[k]}")

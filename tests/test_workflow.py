@@ -20,9 +20,9 @@ import workflow_cli
 
 class JourneyFixture(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='dev2-workflow-test-', dir='/private/tmp')
+        tmp = tempfile.TemporaryDirectory(prefix='dev2-workflow-test-')
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.flow = Workflow(self.root)
         self.count = 0
         self.spec = {'items': [{'id': 'S-01-01', 'text': 'Save the mock record'},

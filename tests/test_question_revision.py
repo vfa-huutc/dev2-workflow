@@ -18,9 +18,9 @@ from workflow import Workflow
 
 class QuestionRevisionTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="dev2-question-revision-", dir="/private/tmp")
+        tmp = tempfile.TemporaryDirectory(prefix="dev2-question-revision-")
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.source = self.root / "questions.json"
         self.book = self.root / "QA.xlsx"
         self.q = {"no": "Q-001", "target": "Save", "spec_ref": "S-01-01", "type": "Unclear",
@@ -142,7 +142,7 @@ class QuestionRevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "answer_update"):
             self.write()
         self.assertEqual(self.read()["answer"], "Yes")
-        self.q["answer_update"] = {"actor": "qa", "reason": "Copied from the client's own workbook"}
+        self.q["answer_update"] = {"actor": "qa", "reason": "Copied from the client's own workbook", "replaces": "Yes"}
         row = self.write()
         self.assertEqual((row["answer"], row["answered_by"], row["status"]), ("No, keep 10", "PM-new", "Closed"))
         self.assertEqual(row["reconfirmed_revision"], qa_xlsx.question_revision(self.q))
@@ -169,9 +169,65 @@ class QuestionRevisionTests(unittest.TestCase):
             retired = {**self.q, "status": status, "retirement": {"actor": "Mock PM", "reason": "Scope removed"}}
             self.assertEqual(qa_xlsx.question_revision(retired), qa_xlsx.question_revision(self.q))
         wb = qa_xlsx.new_book(("en",))
-        statuses = next(dv.formula1 for dv in wb[qa_xlsx.SHEET].data_validations.dataValidation if "Needs reconfirmation" in dv.formula1)
-        self.assertIn("Withdrawn", statuses)
-        self.assertIn("Superseded", statuses)
+        statuses = next(dv.formula1 for dv in wb[qa_xlsx.SHEET].data_validations.dataValidation if "Closed" in dv.formula1)
+        for engine_only in ("Withdrawn", "Superseded", "Needs reconfirmation"):  # decisions, not client dropdown choices
+            self.assertNotIn(engine_only, statuses)
+
+    def cell(self, key, value):
+        wb = openpyxl.load_workbook(self.book); ws = wb[qa_xlsx.SHEET]
+        ws.cell(2, qa_xlsx.columns(ws)[key]).value = value
+        wb.save(self.book)
+
+    def test_answer_update_is_one_shot_and_quotes_the_replaced_answer(self):
+        self.write()
+        self.q.update(answer="No, keep 10", resolution="contradicts")
+        self.q["answer_update"] = {"actor": "qa", "reason": "Client corrected it by mail"}
+        with self.assertRaisesRegex(ValueError, "replaces"): self.write()
+        self.q["answer_update"]["replaces"] = "Yes"
+        self.assertEqual(self.write()["answer"], "No, keep 10")
+        self.assertEqual(self.write()["answer"], "No, keep 10")  # a repeat of the applied update is a no-op
+        self.cell("answer", "Actually 20 is fine")  # a newer client answer arrives
+        with self.assertRaisesRegex(ValueError, "newer client answer"): self.write()  # the stale update must not clobber it
+        self.assertEqual(self.read()["answer"], "Actually 20 is fine")
+        self.q["answer_update"]["replaces"] = "Actually 20 is fine"; self.q["answer"] = "Final: 20"
+        self.assertEqual(self.write()["answer"], "Final: 20")
+
+    def test_client_inserted_column_does_not_misattribute_cells(self):
+        self.write()
+        wb = openpyxl.load_workbook(self.book); ws = wb[qa_xlsx.SHEET]; answer_col = qa_xlsx.columns(ws)["answer"]
+        ws.insert_cols(answer_col); ws.cell(1, answer_col, "Remarks"); ws.cell(2, answer_col, "see mail"); wb.save(self.book)
+        row = self.read()
+        self.assertEqual((row["answer"], row["answered_by"], row["status"]), ("Yes", "Mock PM", "Closed"))
+        self.write()
+        ws = openpyxl.load_workbook(self.book)[qa_xlsx.SHEET]
+        self.assertEqual((ws.cell(2, answer_col).value, ws.cell(2, qa_xlsx.columns(ws)["status"]).value), ("see mail", "Closed"))
+        wb = openpyxl.load_workbook(self.book); ws = wb[qa_xlsx.SHEET]; ws.cell(1, qa_xlsx.columns(ws)["status"], "Progress"); wb.save(self.book)
+        with self.assertRaisesRegex(ValueError, "missing columns \\['status'\\]"): self.read()
+
+    def test_writer_status_is_updatable_but_client_status_is_not(self):
+        q = {k: v for k, v in self.q.items() if k not in ("answer", "answered_by")}; q["status"] = "Open"
+        self.assertEqual(self.write(q)["status"], "Open")
+        self.cell("answer", "Yes")  # the client answers but leaves the status alone
+        self.assertEqual(self.write({**q, "answer": "Yes", "status": "Closed", "resolution": "confirms"})["status"], "Closed")
+        self.cell("status", "Answered")  # the client's own status edit is theirs
+        self.assertEqual(self.write({**q, "answer": "Yes", "status": "Open"})["status"], "Answered")
+
+    def test_cleared_answer_and_edited_question_are_read_not_overwritten(self):
+        self.write()
+        self.cell("answer", None)
+        with self.assertRaisesRegex(ValueError, "cleared"): self.write()
+        self.assertEqual(self.read()["answer"], "")
+        q = {k: v for k, v in self.q.items() if k not in ("answer", "answered_by")}; q["status"] = "Open"
+        row = self.write(q)
+        self.assertEqual((row["answer"], row["status"], row["artifact_metadata"]["history"][-1]["reason"]), ("", "Open", "answer_cleared"))
+        self.cell("question", "Limit 10 or 20?")
+        with self.assertRaisesRegex(ValueError, "edited in the workbook"): self.write(q)
+        self.assertEqual(self.read()["question"], "Limit 10 or 20?")
+
+    def test_engine_fields_survive_an_unmerged_read(self):
+        row = self.write({**self.q, "items": ["S-01-01"]})
+        self.assertEqual(row["items"], ["S-01-01"])
+        with self.assertRaisesRegex(ValueError, "retirement decision"): self.write({**self.q, "status": "Withdrawn"})
 
 
 if __name__ == "__main__":

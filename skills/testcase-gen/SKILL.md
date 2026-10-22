@@ -25,8 +25,13 @@ mark cases you cannot automate, ingest and finalize through the engine, and run 
 may not cover every kind — list the gaps for the dev rather than inventing cases). The engine still requires the
 independent audit approval before any run is recorded; a legacy feature may skip the audit on the dev's say-so.
 A sheet holding several features (e.g. one sheet per phase) → `--rows <first>-<last>` for this feature's rows. Struck
-text is removed text: import drops struck runs and leaves out fully struck rows. Hidden rows are imported and listed —
-a filter or collapsed group hides rows too — so ask the dev which of them are live and mark the rest obsolete.
+text is removed text: import drops struck runs and leaves out fully struck rows; a row whose Expected is entirely struck
+comes in obsolete, a row with only its title struck stays (stderr lists both — confirm with the dev). Hidden rows are
+imported and listed — a filter or collapsed group hides rows too — so ask the dev which of them are live and mark the
+rest obsolete. The ids live in the working copy: re-import **from the working copy** after the team edits it; importing
+their id-less original over it again is refused (every row would be renumbered) unless `--renumber` is meant. A row the
+team deleted outright keeps its id as an obsolete case. stderr ends with one `import-notes {...}` JSON line (hidden,
+struck, partly struck, deleted, non-id values, formula cells) — show it to the dev.
 Legacy feature: then `uv run PLUGIN/scripts/status.py set qa/<feature> testcase-gen testcase-audit imported=true`.
 
 1. **Coverage rules (mandatory — `tc_xlsx.py coverage` enforces them).** For every spec item write:

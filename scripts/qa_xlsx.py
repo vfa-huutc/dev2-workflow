@@ -12,14 +12,18 @@ questions.json: {"questions": [{"no": "Q-001", "target": "...", "spec_ref": "...
   "question": {"ja": "...", "en": "..."}, "assumption": "...", "priority": "High", "impacted_tc": "TC-...; TC-...",
   "items": ["S-01-03"]}]}   # spec items the question is about (links trace.json before cases exist)
 
-Rows are matched by No. Answers remain visible; changed questions require revision-bound reconfirmation.
+Rows are matched by No.; columns by their header text, so a client may insert or reorder columns. Answers remain
+visible; changed questions require revision-bound reconfirmation. The answer cell is the client's: a different JSON
+answer is a conflict unless "answer_update": {"actor", "reason", "replaces": "<the workbook answer being replaced>"}
+quotes exactly the answer it overrides (one-shot: a newer client answer makes the same update a conflict again).
+A cleared answer cell or an edited question cell is read back (`read`) and merged before the next export.
 """
 import json, sys
 from pathlib import Path
 
 import openpyxl
-from contracts import content_hash
-from tc_xlsx import load_metadata, save_metadata, save_workbook
+from contracts import content_hash, RETIRED_QUESTIONS
+from tc_xlsx import load_metadata, save_metadata, save_workbook, plain
 from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 from openpyxl.worksheet.datavalidation import DataValidation
 
@@ -38,8 +42,30 @@ HEAD = [  # (key, {lang: header}, width)
 ]
 COL = {k: i + 1 for i, (k, _, _) in enumerate(HEAD)}
 HUMAN = ("answer", "answered_by", "status")
-RETIRED = ("Withdrawn", "Superseded")
+RETIRED = RETIRED_QUESTIONS
+CLIENT_STATUSES = "Open,Partial,Answered,Closed"  # the dropdown; reconfirmation and retirement are engine decisions
 SHEET = "Q&A"
+
+
+def cell_text(value):
+    return "" if value is None else str(plain(value)).strip()
+
+
+def columns(ws):
+    """Column index per key, resolved from the header row: a client may insert, reorder or widen columns."""
+    labels = {k: set(h.values()) for k, h, _ in HEAD}
+    found = {}
+    for cell in ws[1]:
+        parts = {x.strip() for x in cell_text(cell.value).split("\n") if x.strip()}
+        for k, names in labels.items():
+            if parts & names:
+                if k in found:
+                    raise ValueError(f"header column {k!r} appears twice")
+                found[k] = cell.column
+    missing = [k for k, _, _ in HEAD if k not in found]
+    if missing:
+        raise ValueError(f"workbook header is missing columns {missing}; restore the header row before reading or writing")
+    return found
 
 
 def new_book(langs):
@@ -53,7 +79,7 @@ def new_book(langs):
         ws.column_dimensions[c.column_letter].width = w
     ws.freeze_panes = "B2"
     for key, values in (("type", "Unclear,Contradiction,Missing,Confirm assumption"), ("priority", "High,Mid,Low"),
-                        ("status", "Open,Partial,Answered,Closed,Needs reconfirmation,Withdrawn,Superseded")):
+                        ("status", CLIENT_STATUSES)):
         dv = DataValidation(type="list", formula1=f'"{values}"', allow_blank=True)
         col = ws.cell(1, COL[key]).column_letter
         dv.add(f"{col}2:{col}1000"); ws.add_data_validation(dv)
@@ -104,21 +130,24 @@ def write(src, out, langs=("ja", "en")):
         raise ValueError("duplicate question ids")
     wb = openpyxl.load_workbook(out) if Path(out).exists() else new_book(langs)
     metadata = load_metadata(wb)
+    if SHEET not in wb.sheetnames:
+        raise ValueError(f"workbook has no {SHEET!r} sheet")
     ws = wb[SHEET]
+    cols = columns(ws)
     rows = {}
     for r in range(2, ws.max_row + 1):
-        key = ws.cell(r, 1).value
+        key = cell_text(ws.cell(r, cols["no"]).value)
         if key:
             if key in rows:
                 raise ValueError(f"duplicate question id in workbook: {key}")
             rows[key] = r
-    nxt = max([1, *rows.values()]) + 1
+    nxt = ws.max_row + 1  # below everything, including a client's note rows
     for q in qs:
         q = dict(q)
         if "question" not in q and any(k.startswith("question_") for k in q):
             q["question"] = question_fields(q)["question"]
         r = rows.get(q["no"])
-        old = {k: ws.cell(r, col).value or "" for k, col in COL.items()} if r is not None else {}
+        old = {k: cell_text(ws.cell(r, col).value) for k, col in cols.items()} if r is not None else {}
         key = ("question", SHEET, q["no"])
         prior = metadata.get(key)
         # Retain canonical translations even when only one language is displayed.
@@ -126,19 +155,28 @@ def write(src, out, langs=("ja", "en")):
         fields = question_fields({**old, "artifact_metadata": prior or {}, **q})
         revision = content_hash(fields)
         q["question"] = question_text(fields, langs)
+        if prior and old.get("question") and old["question"] != cell_text(prior.get("displayed_question")) and old["question"] != q["question"]:
+            raise ValueError(f"{q['no']}: the question cell was edited in the workbook; read the workbook and merge before exporting")
         old_revision = prior["revision"] if prior else question_revision(old) if old else None
         meta = dict(prior) if prior else {"history": [], "needs_reconfirmation": False, "answer_revision": None}
         meta["history"] = list(meta.get("history", []))
         # The workbook cell stays authoritative; a different JSON answer is a conflict unless an explicit
-        # answer_update (actor + reason, e.g. copied from the client's own workbook) replaces it with history.
-        cell_answer, json_answer = old.get("answer") or "", q.get("answer") or ""
+        # answer_update (actor + reason + the exact answer it replaces) overrides it with history.
+        cell_answer, json_answer = old.get("answer") or "", cell_text(q.get("answer"))
         update = q.get("answer_update") if isinstance(q.get("answer_update"), dict) else None
+        if update and (not update.get("actor") or not str(update.get("reason", "")).strip() or "replaces" not in update):
+            raise ValueError(f"{q['no']}: answer_update requires actor, reason and replaces (the workbook answer it overrides)")
+        if update and json_answer != cell_answer and cell_text(update["replaces"]) != cell_answer:  # an applied update repeats as a no-op
+            raise ValueError(f"{q['no']}: answer_update.replaces does not match the workbook answer {cell_answer!r}; "
+                             "the workbook may hold a newer client answer — read it and merge first")
         replacing = bool(update) and bool(json_answer) and json_answer != cell_answer
+        retracted = bool(meta.get("answer_seen")) and not cell_answer and r is not None
         if cell_answer and json_answer and json_answer != cell_answer and not replacing:
             raise ValueError(f"{q['no']}: workbook answer differs from the JSON answer; keep the workbook answer "
-                             "or supply answer_update with actor and reason to replace it")
-        if replacing and (not update.get("actor") or not str(update.get("reason", "")).strip()):
-            raise ValueError(f"{q['no']}: answer_update requires actor and reason")
+                             "or supply answer_update with actor, reason and replaces to override it")
+        if retracted and json_answer and not replacing:
+            raise ValueError(f"{q['no']}: the client cleared the workbook answer; read the workbook (answer retracted) "
+                             "or supply answer_update with replaces \"\" to restore it")
         answer = json_answer if replacing else (cell_answer or json_answer)
         changed = old_revision is not None and old_revision != revision
         if changed and answer:
@@ -166,41 +204,64 @@ def write(src, out, langs=("ja", "en")):
             meta["needs_reconfirmation"] = False
             meta["answer_revision"] = revision
             meta["reconfirmed_revision"] = revision
+        if retracted and not answer:
+            meta["history"].append({"revision": revision, "reason": "answer_cleared", "previous_answer": meta["answer_seen"],
+                                    "previous_answered_by": meta.get("answered_by_seen", "")})
+            meta["needs_reconfirmation"] = False
+            meta["answer_revision"] = None
         # Retirement/reinstatement are engine decisions carried by the JSON, never a free-hand status edit.
-        retire = q.get("status") in RETIRED and isinstance(q.get("retirement"), dict) and bool(q["retirement"].get("actor"))
+        retire = q.get("status") in RETIRED
+        if retire and not (isinstance(q.get("retirement"), dict) and q["retirement"].get("actor") and str(q["retirement"].get("reason", "")).strip()):
+            raise ValueError(f"{q['no']}: a retired status needs a retirement decision with actor and reason (retire-question)")
         reinstate = (old.get("status") in RETIRED and q.get("status") not in RETIRED
                      and isinstance(q.get("reinstatement"), dict) and bool(q["reinstatement"].get("actor")))
         decision = "retired" if retire else "reinstated" if reinstate else None
         if decision and old and old.get("status") != q.get("status"):
-            meta["history"].append({"revision": revision, "reason": decision, "status": q.get("status"),
-                                    "decision": q["retirement"] if retire else q["reinstatement"]})
+            entry = {"revision": revision, "reason": decision, "status": q.get("status"),
+                     "decision": q["retirement"] if retire else q["reinstatement"]}
+            if not meta["history"] or meta["history"][-1] != entry:  # a re-export over a client-reopened cell is not a new decision
+                meta["history"].append(entry)
         meta["revision"] = revision
         meta["question_fields"] = fields
         meta["displayed_question"] = q["question"]
+        meta["engine"] = {k: q[k] for k in ("items", "retirement", "reinstatement") if k in q}  # survives an unmerged read
         metadata[key] = meta
         if r is None:
             r, nxt = nxt, nxt + 1
             q.setdefault("status", "Open")
             rows[q["no"]] = r
-        for key in COL:
-            cur = ws.cell(r, COL[key]).value
-            if key == "status" and decision:
-                ws.cell(r, COL[key], q["status"])
+        written_status = meta.get("status_written", "Open")  # what the writer left; anything else is the client's
+        if retracted and not answer:
+            q["status"] = "Open"
+        for key in cols:
+            cur = old.get(key, "")
+            if key == "status":
+                human = cur not in ("", written_status)
+                if cur in RETIRED and not decision:
+                    continue  # a retired row leaves retirement only through a reinstatement decision
+                if decision:
+                    value = q["status"]
+                elif meta.get("needs_reconfirmation"):
+                    value = "Needs reconfirmation"
+                else:
+                    close = q.get("status") == "Closed" and answer and (not human or cur in ("Answered", "Needs reconfirmation"))
+                    reconfirm = cur == "Needs reconfirmation"
+                    if human and not (close or reconfirm or replacing):
+                        continue
+                    value = q["status"] if "status" in q else ("Answered" if reconfirm else None)
+                if value is None:
+                    continue
+                ws.cell(r, cols[key], value)
+                meta["status_written"] = value
                 continue
-            # human cells are never overwritten — except Answered → Closed once the agent has processed the answer
-            if key == "status" and meta.get("needs_reconfirmation"):
-                ws.cell(r, COL[key], "Needs reconfirmation")
+            # the client's cells are never overwritten, except by an explicit answer_update
+            if key in HUMAN and cur != "" and not replacing:
                 continue
-            close = key == "status" and q.get("status") == "Closed" and cur in ("Answered", "Needs reconfirmation") and answer and not meta.get("needs_reconfirmation")
-            reconfirm = key == "status" and cur == "Needs reconfirmation" and not meta.get("needs_reconfirmation")
-            replace = replacing and key in ("answer", "answered_by", "status")
-            if key in HUMAN and cur not in (None, "") and not (close or reconfirm or replace):
-                continue
-            if key in q:
-                c = ws.cell(r, COL[key], q[key])
+            if key in q and not (key == "answer" and retracted and not answer):
+                c = ws.cell(r, cols[key], q[key])
                 c.alignment = Alignment(wrap_text=True, vertical="top")
-            elif reconfirm:
-                ws.cell(r, COL[key], "Answered")
+        meta["answer_seen"] = cell_text(ws.cell(r, cols["answer"]).value)
+        meta["answered_by_seen"] = cell_text(ws.cell(r, cols["answered_by"]).value)
     save_metadata(wb, metadata)
     save_workbook(wb, out)
     print(f"{len(qs)} questions -> {Path(out).resolve()}")
@@ -210,13 +271,21 @@ def rows(path):
     """Workbook rows with the revision metadata applied: status and reconfirmation aware."""
     wb = openpyxl.load_workbook(path, data_only=True)
     metadata = load_metadata(wb)
+    if SHEET not in wb.sheetnames:
+        raise ValueError(f"workbook has no {SHEET!r} sheet")
     ws = wb[SHEET]
-    out = [{k: ws.cell(r, i).value or "" for k, i in COL.items()} for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value]
+    cols = columns(ws)
+    out = [{k: ("" if ws.cell(r, i).value is None else plain(ws.cell(r, i).value)) for k, i in cols.items()}
+           for r in range(2, ws.max_row + 1) if cell_text(ws.cell(r, cols["no"]).value)]
+    for q in out:
+        q["no"] = cell_text(q["no"])
     if len({q["no"] for q in out}) != len(out):
         raise ValueError("duplicate question ids in workbook")
     for q in out:
         meta = metadata.get(("question", SHEET, q["no"]))
         if meta:
+            for k, v in meta.get("engine", {}).items():
+                q.setdefault(k, v)
             meta = dict(meta, history=list(meta.get("history", [])))
             q["artifact_metadata"] = meta
             displayed = q["question"]

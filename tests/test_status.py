@@ -133,6 +133,32 @@ def main():
     quiet(status.main, ["set", str(f), "test-run", "local report review", "run=run-20261023-0900"])
     quiet(status.main, ["run", str(run), "reviewed"])
     assert json.loads((f / "status.json").read_text())["waiting_on"] == "local report review"
+
+    # deploy gates: unverified OKs are refused; an engine task publishes only once the engine accepted it;
+    # engine runs live in TASK/runs/ (the feature dir is found by walking up); `next` on a task.json dir says "engine"
+    raw = f / "run-20261024-0900"; raw.mkdir()
+    (raw / "results.json").write_text(json.dumps({"cases": [{"id": "TC-buy-0001", "status": "OK"}]}))
+    try:
+        quiet(status.main, ["run", str(raw), "deployed", "https://raw"]); raise AssertionError("unverified OK deployed")
+    except SystemExit as e:
+        assert "verdicts" in str(e), e
+    from workflow import Workflow
+    task = f.parent / "task-feature"; task.mkdir()
+    Workflow(task).init("task-feature", "documents-only", "cases")
+    assert nxt(task) == "engine"
+    quiet(status.main, ["put", str(task), "code=77"])
+    assert "code mode" in status.route(status.facts(task))[1]
+    erun = task / "runs" / "r1"; erun.mkdir(parents=True)
+    (erun / "results.json").write_text(json.dumps({"verifier": {}, "cases": [{"id": "TC-buy-0001", "status": "OK"}]}))
+    quiet(status.main, ["set", str(task), "test-run", "local report review", "run=runs/r1"])
+    try:
+        quiet(status.main, ["run", str(erun), "deployed", "https://e"]); raise AssertionError("engine task deployed before completion")
+    except SystemExit as e:
+        assert "engine task is not complete" in str(e), e
+    quiet(status.main, ["run", str(erun), "reviewed"])
+    assert json.loads((task / "status.json").read_text())["waiting_on"] == "reviewed"
+    (task / "qa.json").write_text(json.dumps({"questions": [{"id": "Q-001", "status": "Withdrawn"}, {"id": "Q-002", "status": "Open"}]}))
+    assert status.facts(task)["open_questions"] == ["Q-002"]  # the engine's rule: retired questions are not open
     print("ok")
 
 

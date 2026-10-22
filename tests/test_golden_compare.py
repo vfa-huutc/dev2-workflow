@@ -79,6 +79,38 @@ def main():
         assert golden_compare.main(["score", str(case), str(scratch), str(d / "m2.json"), str(d / "m3.json")]) == 1
         assert golden_compare.main(["score", str(case), str(scratch), str(d / "m2.json"), str(d / "m3.json"), "--accept"]) == 0
         assert golden_compare.main(["score", str(case), str(scratch), str(d / "m2.json"), str(d / "m3.json")]) == 0
+    # every golden case out_of_spec = nothing measured: a regression after a numeric baseline, never a baseline itself
+    (d / "m5.json").write_text('{"golden": [{"id": "G-1", "cases": [], "out_of_spec": "x"}, {"id": "G-2", "cases": [], "out_of_spec": "x"},'
+                               '{"id": "G-3", "cases": [], "out_of_spec": "x"}]}')
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = golden_compare.main(["score", str(case), str(scratch), str(d / "m5.json")])
+    s = json.loads((scratch / "score.json").read_text())
+    assert rc == 1 and s["recall"] is None and s["regression"] == ["recall 0.5 -> null (every golden case marked out_of_spec)"], s
+    assert "warning: recall is null" in out.getvalue(), out.getvalue()
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert golden_compare.main(["score", str(case), str(scratch), str(d / "m5.json"), "--accept"]) == 0
+        assert golden_compare.main(["score", str(case), str(scratch), str(d / "m2.json"), str(d / "m3.json")]) == 0
+    s = json.loads((scratch / "score.json").read_text())
+    assert s["previous"]["recall"] == 0.5, s  # the accepted null run is skipped as baseline
+    # one verdict per golden id across split match files; a blank audit quote is no catch
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            golden_compare.main(["score", str(case), str(scratch), str(d / "m2.json"), str(d / "m2.json"), str(d / "m3.json")])
+        raise AssertionError("duplicate verdicts accepted")
+    except SystemExit as e:
+        assert "two verdicts for G-1" in str(e), e
+    (d / "m6.json").write_text('{"golden": [{"id": "G-1", "cases": ["TC-batch-x-0001"]}, {"id": "G-2", "cases": [], "audit": " "},'
+                               '{"id": "G-3", "cases": [], "out_of_spec": "draft"}]}')
+    with contextlib.redirect_stdout(io.StringIO()):
+        golden_compare.main(["score", str(case), str(scratch), str(d / "m6.json")])
+    assert json.loads((scratch / "score.json").read_text())["audit_caught"] == 0
+    # a reference whose only sheet is the golden one leaves nothing to write
+    only = openpyxl.Workbook(); only.active.title = "Testcase_Batch_PHASE 0"; only.save(d / "only.xlsx")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        golden_compare.main(["prepare", str(case), str(d / "ws/qa/_golden-only"), "--reference", str(d / "only.xlsx")])
+    assert not (d / "ws/qa/_golden-only/reference.xlsx").exists() and "reference.xlsx not written" in out.getvalue(), out.getvalue()
     # freezing again starts a new history
     with contextlib.redirect_stdout(io.StringIO()):
         golden_compare.main(["freeze", str(feat), str(case), "--golden", str(d / "manual.xlsx"), "--sheet", "Testcase_Batch_PHASE 0"])

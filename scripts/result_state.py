@@ -25,7 +25,7 @@ def _pending_record(run, value, reason, live=None, retest=False):
     return {**value, 'status': status, 'reason': reason, 'note': reason,
             'verified': verdict, 'verification': {'verdict': verdict, 'reason': reason},
             ('retest_required' if retest else 'reconcile_required'): True,
-            'run_id': run['run_id'], 'run_dir': run['run_dir']}
+            'run_id': run['run_id'], 'run_dir': run['run_dir'], 'seq': run.get('seq', 0), 'selection_id': run.get('selection_id')}
 
 
 def latest_results(flow, state):
@@ -40,6 +40,12 @@ def latest_results(flow, state):
         if not eligible:
             continue
         relevant = {cid: value for cid, value in eligible.items() if cid not in found}
+        if run.get('retirement'):
+            # A retired run proves nothing any more; its cases wait for a new selection unless a newer run covers them.
+            for cid, value in relevant.items():
+                sequence[cid] = run.get('seq', 0)
+                found[cid] = _pending_record(run, value, 'Run retired: ' + run['retirement']['reason'], None, retest=True)
+            continue
         captured, live, reason, new_execution = None, None, '', False
         recorded_baseline = run.get('baseline_revision')
         try:
@@ -53,7 +59,7 @@ def latest_results(flow, state):
                                  or _execution_revision(live) != _execution_revision(captured))
             else:
                 run_results.validate_result_integrity(captured, run['run_dir'])
-        except (ValueError, OSError, KeyError, TypeError) as exc:
+        except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
             # Do not use partially validated live data to claim a status.
             live = None
             reason = 'Run or evidence requires repair and record-run reconciliation: ' + str(exc)
@@ -70,8 +76,9 @@ def latest_results(flow, state):
             if reason:
                 found[cid] = _pending_record(run, value, reason, live, retest=stale_baseline)
             else:
-                found[cid] = {**value, 'round': captured.get('run_metadata', {}).get('round')}
-    for run, eligible, reason, live in execution_drift:
+                found[cid] = {**value, 'round': captured.get('run_metadata', {}).get('round'),
+                              'seq': run.get('seq', 0), 'selection_id': run.get('selection_id')}
+    for run, eligible, reason, live in reversed(execution_drift):  # the newest drifted execution has the last word
         for cid, value in eligible.items():
             found[cid] = _pending_record(run, value, reason, live)
     for cid, manual in state['manual'].items():
@@ -82,7 +89,7 @@ def latest_results(flow, state):
                 and not current.get('reconcile_required')
                 and all(flow.reference_valid(ref) for ref in manual['evidence'])):
             found[cid] = {'id': cid, 'status': 'OK', 'origin': 'Manual', 'actor': manual['actor'],
-                          'case_revision': case_revision(active[cid])}
+                          'case_revision': case_revision(active[cid]), 'seq': manual.get('seq', 0)}
     return found
 
 
@@ -139,7 +146,10 @@ def record_run(flow, run_dir):
                              + '; restore its recorded results or use a new run directory')
         if existing and Path(existing['run_dir']).resolve() != run_dir:
             raise ValueError('Run ID already belongs to another run directory')
+        if existing and existing.get('retirement'):
+            raise ValueError('Run ' + existing['run_id'] + ' was retired; plan a new selection and run it in a new directory')
         if existing and existing['snapshot']['revision'] == content_hash(result):
+            flow.snapshot(result)  # restore a missing snapshot file; the record itself is unchanged
             return {'recorded': False, 'budget_exceeded': existing['budget_exceeded']}
         if existing and (_selection_id(flow, existing) != selection['selection_id']
                          or existing['baseline_revision'] != metadata['baseline_revision'] or existing['contexts'] != selection['contexts']):

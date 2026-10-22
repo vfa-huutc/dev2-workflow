@@ -3,7 +3,10 @@
 ## Start with a local task
 
 The current workflow defaults to **documents-only**: choose a goal (`analyze`, `cases`, `verify`, or `change`) and an
-explicit task workspace. It does not install dependencies, log in, dispatch skills, or start apps/DBs automatically.
+explicit task workspace. It does not log in, dispatch skills, or start apps/DBs automatically, and it installs nothing
+into the project. One exception to know: plugin scripts run with `uv run`, and the first run of one fetches its declared
+Python dependency (openpyxl) into uv's cache — one-time, needs network, nothing lands in the project. On a machine that
+must stay offline, run any script once with network to warm the cache, then use `uv run --offline …`.
 The deterministic Python core tracks input revisions, approvals, case coverage, result evidence and local completion;
 skills guide the human/agent work around those gates. Read [Local workflow](docs/local-workflow.md) for commands and schemas.
 
@@ -123,15 +126,17 @@ VFA account id: `68ade6e915535e84a24015c51b90317b`. Never reuse existing Workers
 skills/<step>/        one SKILL.md per command (generic — no project knowledge)
 profiles/<name>/      reusable client patterns: profile.md, helpers/, env.example, common-cases.md, config
 agents/               testcase-auditor, expectation-verifier, code-spec-reviewer, golden-matcher (independent reviewers)
-scripts/              spec_xlsx.py · spec_diff.py · qa_xlsx.py · tc_xlsx.py · run_results.py · status.py · golden_compare.py · restore_{mssql,mysql,postgres}.sh · deploy.sh
-templates/            Testcase_template.xlsx (VFA layout) · playwright/ (generic core) · db/{mssql,mysql,postgres}/ · project/
-tests/                one runnable check per script
+scripts/              workflow_cli.py · workflow.py · contracts.py · result_state.py · task_lifecycle.py (engine) · detect.py · spec_xlsx.py ·
+                      spec_diff.py · qa_xlsx.py · tc_xlsx.py · cases_ts.py · run_results.py · status.py · golden_compare.py ·
+                      restore_{mssql,mysql,postgres}.sh · deploy.sh
+templates/            Testcase_template.xlsx (VFA layout) · playwright/ (generic core) · db/{mssql,mysql,postgres}/ · stack/ (make_env.py, start-app.sh …) · project/
+tests/                test_<script>.py per script plus engine journeys (workflow, lifecycle, results, integrity) and test_deploy.sh
 ```
 
 ## Develop
 
 ```bash
-for t in tests/test_*.py; do uv run -q --with openpyxl python -W ignore "$t"; done; bash tests/test_deploy.sh
+for t in tests/test_*.py; do python3 -B "$t"; done; bash tests/test_deploy.sh
 ```
 
 Plugin regression eval (after changing any skill prompt): `/dev2-workflow:golden-check run` in a project with a frozen golden

@@ -37,8 +37,9 @@ they cover (step 5: their items, `image: provided`), add new items, then step 7.
 4. **Visuals = checkpoint 0.** For every picked sheet with `visuals`, list each (sheet, `from`–`to` range, kind, any text
    inside the shape). Shape text is spec content too (often notes or open questions) — include it.
    Pictures with a `file` were extracted automatically: read them (they often hold file layouts or tables). Ask the dev
-   to screenshot only what has no file — shapes, flowcharts, charts, groups — into `qa/<feature>/spec/images/` named
-   `<sheetNo>_<range>.png`. Also look at pictures on hidden draft sheets of the same batch: they may fill gaps the
+   to screenshot only what has no file — shapes, flowcharts, charts, groups, and a whole chart sheet (`"chartsheet":
+   true` in `index.json`: a chart alone, no cells, no dump file) — into `qa/<feature>/spec/images/` named
+   `<sheetNo>_<range>.png` (`<sheetNo>.png` for a chart sheet). Also look at pictures on hidden draft sheets of the same batch: they may fill gaps the
    picked sheet leaves blank.
    Read any screenshots provided. Do not analyse an area whose screenshot is missing — mark it.
    **No client spec** (only developer docs, tickets, READMEs, or the code): say so at the top of `analysis.md` and to the

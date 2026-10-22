@@ -27,6 +27,7 @@ import datetime, hashlib, json, re, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from contracts import atomic_write_json, RESOLVED_QUESTIONS  # noqa: E402
 from qa_xlsx import rows as qa_rows  # noqa: E402
 
 STATES = {  # step -> the waiting_on values it may have
@@ -53,8 +54,12 @@ def load(p):
 
 
 def save(p, data):
-    p.parent.mkdir(parents=True, exist_ok=True)  # qa-flow --code may record the ticket before the first step
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_write_json(p, data)  # creates the folder: qa-flow --code may record the ticket before the first step
+
+
+def feature_dir(run):
+    """The feature a run belongs to: the nearest ancestor holding status.json or task.json (engine runs live in TASK/runs/)."""
+    return next((p for p in run.parents if (p / "status.json").exists() or (p / "task.json").exists()), run.parent)
 
 
 def merge(st, pairs):
@@ -106,14 +111,22 @@ def run_mark(run, what, url=None):
         sys.exit("deployed needs the report URL")
     if what == "deployed" and load(run / "results.json").get("only"):
         sys.exit("a subset run is never deployed")
+    feature = feature_dir(run)
+    if what == "deployed":
+        if not run_facts(run)["verified"]:
+            sys.exit("OK/Flaky results without applied verdicts: apply the verifier packets before deploying")
+        if (feature / "task.json").exists():  # an engine task publishes only what the engine has accepted
+            from workflow import Workflow
+            action = Workflow(feature).resume()["next_action"]
+            if action not in ("close_local", "done_local"):
+                sys.exit(f"engine task is not complete (next_action {action}): resolve it through qa-flow before publishing")
     p = run / "state.json"
     st = load(p)
     st[what] = {"results": results_sha(run), "at": now().isoformat(timespec="seconds"), **({"url": url} if url else {})}
     save(p, st)
     print(f"state:    {p}")
-    feature = run.parent
     cur = load(feature / "status.json")
-    if cur.get("run") != run.name:  # an older run re-published: the feature's status is about another run
+    if cur.get("run") not in (run.name, run.relative_to(feature).as_posix()):  # an older run re-published: the feature's status is about another run
         return
     if what == "reviewed" and cur.get("step") == "test-run":
         set_status(feature, "test-run", "reviewed")
@@ -158,7 +171,7 @@ def facts(feature):
     st = load(f / "status.json")
     since = st.get("since")
     days = (now() - datetime.datetime.fromisoformat(since).astimezone()).days if since else None
-    qa = {q["no"]: q for q in load(f / "qa.json").get("questions", [])}
+    qa = {(q.get("no") or q.get("id")): q for q in load(f / "qa.json").get("questions", [])}  # engine qa.json carries id
     xlsx = next(iter(sorted(f.glob("QA_*.xlsx"))), None)
     def new_answer(r):  # an answer qa.json does not hold yet = not processed
         q, a = qa.get(r["no"], {}), str(r["answer"]).strip()
@@ -175,8 +188,9 @@ def facts(feature):
     full = [r for r in sorted(f.glob("run-*")) if (r / "results.json").exists() and not load(r / "results.json").get("only")]
     return {
         "status": {"step": st.get("step"), "waiting_on": st.get("waiting_on"), "since": since, "days": days,
+                   "engine": (f / "task.json").exists(),
                    **{k: st[k] for k in ("code", "imported", "run", "preview", "report_url", "notes") if k in st}},
-        "open_questions": [n for n, q in qa.items() if q.get("status", "Open") != "Closed"],
+        "open_questions": [n for n, q in qa.items() if q.get("status", "Open") not in RESOLVED_QUESTIONS],  # same rule as the engine
         "answers_new": new,
         "unapplied": [p.name for p in unapplied],
         "audit": {"exists": audit.exists(), "partial": sorted({i for p in after for i in TC.findall(first_line(p))})},
@@ -188,6 +202,8 @@ def facts(feature):
 def route(x):
     s = x["status"]
     step, wait = s["step"], s["waiting_on"] or ""
+    if not step and s.get("engine"):
+        return "engine", "task.json present: follow `workflow_cli.py resume`" + ("; code mode is on" if s.get("code") else "")
     if not step:
         return "spec-analyze", "no status yet: start with spec-analyze (or import the team's test cases via testcase-gen)"
     if wait == "screenshots":

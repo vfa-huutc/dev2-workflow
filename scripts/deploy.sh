@@ -27,8 +27,9 @@ if ! grep -q "$ACCOUNT" <<<"$WHO"; then
   exit 2
 fi
 
-# 2. Create the Pages project on first use.
-if ! "${WRANGLER[@]}" pages project list 2>/dev/null | grep -qw "$PROJECT"; then
+# 2. Create the Pages project on first use. The list is a │-table: split cells into lines and match the exact name,
+#    so project "qa" is not satisfied by an existing "qa-report-x".
+if ! "${WRANGLER[@]}" pages project list 2>/dev/null | tr -s '│ ' '\n' | grep -qxF "$PROJECT"; then
   "${WRANGLER[@]}" pages project create "$PROJECT" --production-branch main
 fi
 

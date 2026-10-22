@@ -25,6 +25,7 @@ def main(argv=None):
     q = sub.add_parser('approve'); q.add_argument('kind'); q.add_argument('--actor', required=True); q.add_argument('--evidence'); q.add_argument('--revision', required=True)
     q = sub.add_parser('plan'); q.add_argument('--scope', default='affected'); q.add_argument('--budget-seconds', type=int)
     q = sub.add_parser('record-run'); q.add_argument('run_dir')
+    q = sub.add_parser('retire-run'); q.add_argument('run', help='recorded run id or run directory'); q.add_argument('--actor', required=True); q.add_argument('--reason', required=True)
     q = sub.add_parser('close'); q.add_argument('--actor', required=True); q.add_argument('--round')
     q = sub.add_parser('impact'); q.add_argument('input'); q.add_argument('--changed', nargs='+', required=True)
     for name in ('triage', 'manual'):
@@ -47,6 +48,7 @@ def main(argv=None):
         elif a.command == 'approve': result = f.approve(a.kind, a.actor, a.evidence, a.revision)
         elif a.command == 'plan': result = f.plan(a.scope, a.budget_seconds)
         elif a.command == 'record-run': result = f.record_run(a.run_dir)
+        elif a.command == 'retire-run': result = f.retire_run(a.run, a.actor, a.reason)
         elif a.command == 'close': result = f.close(a.actor, a.round)
         elif a.command == 'impact': result = lifecycle.impact(f, read_json(a.input), a.changed)
         elif a.command == 'triage': result = lifecycle.triage(f, read_json(a.input))
@@ -56,8 +58,8 @@ def main(argv=None):
         elif a.command == 'attach-patch': result = lifecycle.attach_patch(f, a.issue, a.path, a.actor)
         elif a.command == 'retire-issue': result = lifecycle.retire_issue(f, a.issue, a.actor, a.reason, a.revision)
         else: result = lifecycle.close_issue(f, a.issue, a.actor, a.reason)
-    except (ValueError, KeyError, OSError) as e:
-        p.exit(2, 'workflow: ' + str(e) + '\n')
+    except (ValueError, KeyError, OSError, TypeError, AttributeError) as e:
+        p.exit(2, 'workflow: ' + type(e).__name__ + ': ' + str(e) + '\n' if not isinstance(e, ValueError) else 'workflow: ' + str(e) + '\n')
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

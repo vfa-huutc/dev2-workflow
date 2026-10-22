@@ -132,6 +132,7 @@ class ReauditWorkflowTests(JourneyFixture):
 
     def test_f7_retired_case_issue_has_explicit_recovery(self):
         self.prepare(goal='change'); self.run_mock(); self.issue('environment_blocked')
+        self.run_mock(self.flow.plan('affected'))  # recovery is proven by a run planned after the triage
         lifecycle.close_issue(self.flow, 'BUG-1', 'qa', 'Recovered'); self.flow.close('qa')
         self.obsolete_first()
         self.assertEqual(self.flow.resume()['next_action'], 'resolve_issues')
@@ -318,6 +319,8 @@ class ReauditWorkflowTests(JourneyFixture):
                                                            'decision': 'approved', 'evidence': 'scope-review.txt'})
         issue = self.flow.load()['issues']['ENV-1']
         self.assertEqual(lifecycle.required_cases(issue), ['TC-mock-0002']); self.assertTrue(issue['retest']['scope_only'])
+        with self.assertRaisesRegex(ValueError, 'after the triage'): lifecycle.close_issue(self.flow, 'ENV-1', 'qa', 'Old OK')
+        self.assertEqual(self.flow.plan('affected')['selected'], ['TC-mock-0002']); self.run_mock(self.flow.load()['plans'][-1])
         lifecycle.close_issue(self.flow, 'ENV-1', 'qa', 'Surviving case verified'); self.flow.close('qa')
         self.assertEqual(self.flow.resume()['next_action'], 'done_local')
         self.put('scope-review.txt', 'Changed after closure')
@@ -341,7 +344,7 @@ class ReauditWorkflowTests(JourneyFixture):
         self.assertNotIn('artifact_metadata', self.flow.input(self.flow.load(), 'questions')['questions'][0])
         q.update(answered_by='Mock PM', priority='High')  # bookkeeping columns never invalidate verified results
         self.assertEqual(self.flow.ingest('questions', {'questions': [roundtrip(('en',))]})['affected_cases'], [])
-        q.update(answer='No', resolution='contradicts', answer_update={'actor': 'qa', 'reason': 'Client corrected the answer'})
+        q.update(answer='No', resolution='contradicts', answer_update={'actor': 'qa', 'reason': 'Client corrected the answer', 'replaces': 'Yes'})
         self.assertEqual(self.flow.ingest('questions', {'questions': [roundtrip(('en',))]})['affected_cases'], ['TC-mock-0001'])
 
     def test_new_cli_transitions_work_without_any_runtime_setup(self):
@@ -362,6 +365,89 @@ class ReauditWorkflowTests(JourneyFixture):
             workflow_cli.main(['--workspace', str(self.root), 'configure-selection', str(config), '--actor', 'qa',
                                '--reason', 'New smoke coverage', '--revision', self.flow.resume()['baseline_revision']])
         self.assertEqual(self.flow.load()['config']['smoke_cases'], ['TC-mock-0002'])
+
+    def env_issue_on_both_cases(self):
+        self.prepare(goal='change'); self.run_mock(); self.put('failure.txt', 'Environment problem affects both cases')
+        lifecycle.triage(self.flow, {'id': 'ENV-1', 'category': 'environment_blocked', 'owner': 'qa', 'reason': 'Environment unavailable',
+                                     'cases': ['TC-mock-0001', 'TC-mock-0002'], 'evidence': ['failure.txt']})
+        self.obsolete_first(); rev = self.flow.resume()['baseline_revision']
+        proposal = {'author': 'qa-author', 'summary': 'Retire removed requirement', 'changes': ['Drop obsolete primary case'],
+                    'acceptance': ['Surviving case verified'], 'baseline_revision': rev, 'retired_cases': ['TC-mock-0001'],
+                    'retirement_reason': 'Requirement removed in reviewed spec'}
+        ref = lifecycle.proposal(self.flow, 'ENV-1', proposal); self.put('scope-review.txt', 'Scope-only review; no code change')
+        return {'revision': ref['proposal_revision'], 'actor': 'reviewer', 'reason': 'Scope accepted', 'decision': 'approved', 'evidence': 'scope-review.txt'}
+
+    def test_client_json_cannot_carry_engine_owned_issue_keys(self):
+        self.prepare(goal='change'); self.run_mock(failed=('TC-mock-0001',)); self.put('failure.txt', 'Mock failure')
+        with self.assertRaisesRegex(ValueError, 'does not accept: retest'):
+            lifecycle.triage(self.flow, {'id': 'ENV-1', 'category': 'environment_blocked', 'owner': 'qa', 'reason': 'Env down',
+                                         'cases': ['TC-mock-0001'], 'evidence': ['failure.txt'], 'retest': {'cases': []}})
+        self.issue('environment_blocked'); rev = self.flow.resume()['baseline_revision']
+        with self.assertRaisesRegex(ValueError, 'does not accept: proposal_review'):
+            lifecycle.proposal(self.flow, 'BUG-1', {'author': 'dev', 'summary': 'Fix', 'changes': ['x'], 'acceptance': ['y'],
+                                                    'baseline_revision': rev, 'proposal_review': {'decision': 'approved'}})
+        with self.assertRaisesRegex(ValueError, 'does not accept: status'):
+            lifecycle.manual(self.flow, {'id': 'TC-mock-0002', 'status': 'OK'})
+        with self.assertRaisesRegex(ValueError, 'actor'): lifecycle.close_issue(self.flow, 'BUG-1', ' ', 'Recovered')
+
+    def test_non_code_issue_needs_a_run_planned_after_the_triage(self):
+        self.prepare(goal='change'); self.run_mock(); self.issue('environment_blocked')
+        with self.assertRaisesRegex(ValueError, 'after the triage'): lifecycle.close_issue(self.flow, 'BUG-1', 'qa', 'Old OK')
+        selection = self.flow.plan('affected')
+        self.assertEqual(selection['selected'], ['TC-mock-0001'])  # an open issue owns its retest scope even after an old OK
+        self.run_mock(selection)
+        self.assertEqual(lifecycle.close_issue(self.flow, 'BUG-1', 'qa', 'Recovered')['status'], 'closed')
+        self.flow.close('qa'); self.assertEqual(self.flow.resume()['next_action'], 'done_local')
+        lifecycle.close_issue(self.flow, 'BUG-1', 'qa', 'Recovered')  # an identical repeat is a no-op
+        self.assertEqual(self.flow.resume()['next_action'], 'done_local')
+
+    def test_manual_check_after_triage_closes_non_code_issue(self):
+        self.prepare(goal='change'); self.run_mock(); self.issue('environment_blocked')
+        self.manual('TC-mock-0001')
+        self.assertEqual(lifecycle.close_issue(self.flow, 'BUG-1', 'qa', 'Checked by hand')['status'], 'closed')
+
+    def test_rejected_re_review_withdraws_scope_only_retest(self):
+        review = self.env_issue_on_both_cases()
+        lifecycle.review(self.flow, 'ENV-1', 'proposal', review)
+        self.run_mock(self.flow.plan('affected'))
+        lifecycle.review(self.flow, 'ENV-1', 'proposal', {**review, 'decision': 'rejected', 'reason': 'Scope withdrawn'})
+        self.assertNotIn('retest', self.flow.load()['issues']['ENV-1'])
+        with self.assertRaisesRegex(ValueError, 'retest'): lifecycle.close_issue(self.flow, 'ENV-1', 'qa', 'Surviving case verified')
+        with self.assertRaisesRegex(ValueError, 'No patch'): lifecycle.review(self.flow, 'ENV-1', 'patch', review)
+
+    def test_resorted_rows_are_not_a_baseline_change(self):
+        self.prepare(goal='change')
+        qs = [{'id': 'Q-001', 'items': ['S-01-01'], 'question': 'A?', 'status': 'Closed', 'answer': 'Yes', 'resolution': 'confirms'},
+              {'id': 'Q-002', 'items': ['S-01-01'], 'question': 'B?', 'status': 'Closed', 'answer': 'No', 'resolution': 'contradicts'}]
+        self.flow.ingest('questions', {'questions': qs}); self.reconcile(); self.flow.finalize(); self.approve()
+        self.run_mock(); self.flow.close('qa'); before = self.flow.resume()
+        self.assertFalse(self.flow.ingest('questions', {'questions': list(reversed(qs))})['changed'])
+        self.assertFalse(self.flow.ingest('spec', {'items': list(reversed(self.spec['items']))})['changed'])
+        self.assertFalse(self.flow.ingest('cases', {'cases': list(reversed(self.cases['cases']))})['changed'])
+        after = self.flow.resume()
+        self.assertEqual((after['baseline_revision'], after['next_action']), (before['baseline_revision'], 'done_local'))
+
+    def test_finalize_after_close_invalidates_the_delivery(self):
+        self.prepare(goal='cases'); self.flow.close('qa')
+        self.assertEqual(self.flow.resume()['next_action'], 'done_local')
+        self.flow.finalize()
+        self.assertEqual(self.flow.resume()['next_action'], 'close_local')
+
+    def test_input_shape_errors_are_explicit(self):
+        from workflow import Workflow
+        self.prepare()
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            self.flow.ingest('questions', {'questions': [{'id': 'Q-001', 'no': 'Q-002', 'question': 'x'}]})
+        with self.assertRaisesRegex(ValueError, 'object'): self.flow.ingest('questions', {'questions': [None]})
+        with self.assertRaisesRegex(ValueError, 'start retired'):
+            self.flow.ingest('questions', {'questions': [{'id': 'Q-001', 'question': 'x', 'status': 'Withdrawn'}]})
+        with self.assertRaisesRegex(ValueError, 'reason'): self.flow.retire_question('Q-001', 'pm', None, 'rev')
+        with self.assertRaisesRegex(ValueError, 'case ids'): self.flow.reconcile([{}], 'qa')
+        with self.assertRaisesRegex(ValueError, 'Smoke'):
+            Workflow(self.root / 'other').init('mock', 'documents-only', 'cases', {'smoke_cases': 'TC-1'})
+        path = self.root / self.flow.resume()['outputs']['path']
+        (path / 'coverage.md').write_text('tampered')
+        self.assertIsNone(self.flow.resume()['outputs'])
 
 
 if __name__ == '__main__':

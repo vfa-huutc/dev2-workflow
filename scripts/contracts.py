@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA_VERSION = 1
+RETIRED_QUESTIONS = ('Withdrawn', 'Superseded')  # explicit decisions, never a client dropdown choice
+RESOLVED_QUESTIONS = ('Answered', 'Closed', *RETIRED_QUESTIONS)
 CASE_FIELDS = ('id', 'large', 'medium', 'small', 'pre', 'data', 'steps', 'expected',
                'trace', 'kind', 'type', 'assumption', 'obsolete')
 SPEC_ID = re.compile(r'\bS-\d+-\d+\b')

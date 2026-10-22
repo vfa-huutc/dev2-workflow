@@ -16,9 +16,9 @@ import run_results
 
 class ResultIntegrityTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="dev2-integrity-", dir="/private/tmp")
+        self.tmp = tempfile.TemporaryDirectory(prefix="dev2-integrity-")
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.run = self.root / "run"; self.run.mkdir()
         self.cases = [{"id": "TC-mock-0001", "small": "mock case", "expected": ["Saved"]}]
 
@@ -36,11 +36,11 @@ class ResultIntegrityTests(unittest.TestCase):
     def read(self):
         return json.loads((self.run / "results.json").read_text())
 
-    def collect(self):
+    def collect(self, meta=None, only=None):
         path = self.root / "cases.json"
         path.write_text(json.dumps({"cases": self.cases}))
         with contextlib.redirect_stdout(io.StringIO()):
-            run_results.collect(self.run, path)
+            run_results.collect(self.run, path, meta, only)
         return self.read()
 
     def packet(self, res=None, verdict="confirmed"):
@@ -235,8 +235,8 @@ class ResultIntegrityTests(unittest.TestCase):
 
     def test_rerun_history_natural_order_and_notes_are_visible(self):
         self.write_report(self.record("unexpected", "failed"))
-        self.write_report(name="pw-report-rerun2.json")
-        self.write_report(self.record("unexpected", "failed"), name="pw-report-rerun1.json")
+        self.write_report(name="pw-report-pass10.json")  # pass number, not file-name order: pass10 comes after pass2
+        self.write_report(self.record("unexpected", "failed"), name="pw-report-pass2.json")
         os.utime(self.run / "pw-report.json", (2000000000, 2000000000))
         (self.run / "notes.md").write_text("Mock locator fix; assertions unchanged.")
         res = self.collect()
@@ -253,6 +253,113 @@ class ResultIntegrityTests(unittest.TestCase):
         page = self.page()
         self.assertIn("0/1 spec items have valid test cases.", page)
         self.assertIn("Unknown case references (1)", page)
+
+    def test_unknown_pass_report_name_is_refused(self):
+        self.write_report(); self.collect()
+        for name in ("pw-report-rerun1.json", "pw-report-pass1.json", "pw-report-final.json"):
+            self.write_report(name=name)
+            with self.assertRaisesRegex(ValueError, name):
+                self.collect()
+            (self.run / name).unlink()
+
+    def test_malformed_attachment_leaves_no_partial_evidence_and_keeps_results(self):
+        self.write_report(); self.collect(); self.apply()
+        before = (self.run / "results.json").read_bytes()
+        for bad in ({"contentType": "image/png", "body": "eA=="}, {"name": "shot", "contentType": "image/png", "body": "abc"}):
+            test = self.record(); test["results"][0]["attachments"].append(bad)  # no name / bad base64
+            self.write_report(test)
+            with self.assertRaisesRegex(ValueError, "TC-mock-0001: malformed attachment in pw-report.json"):
+                self.collect()
+            self.assertEqual((self.run / "results.json").read_bytes(), before)
+            self.assertEqual([p.name for p in (self.run / "report").iterdir()], ["evidence"])  # no evidence.tmp-* left behind
+            self.assertEqual([p.name for p in (self.run / "report/evidence/TC-mock-0001").iterdir()], ["response.json"])
+        self.assertNotIn("Verification invalidated", self.page())
+        self.assertEqual(self.read()["cases"][0]["status"], "OK")
+
+    def test_report_invalidates_only_the_tampered_case(self):
+        self.cases.append({"id": "TC-mock-0002", "small": "second", "expected": ["Saved"]})
+        self.write_report(specs=[{"title": "TC-mock-0001 mock case", "tests": [self.record()]},
+                                 {"title": "TC-mock-0002 second", "tests": [self.record()]}])
+        self.collect(); self.apply()
+        (self.run / "report/evidence/TC-mock-0002/response.json").write_text("tampered mock")
+        self.assertIn("Verification invalidated: TC-mock-0002: evidence missing or changed", self.page())
+        first, second = self.read()["cases"]
+        self.assertEqual((first["status"], first["verified"], first["verification"]["verdict"]), ("OK", "confirmed", "confirmed"))
+        self.assertEqual((second["status"], second["verified"]), ("Pending", "invalidated"))
+        self.assertEqual([c["status"] for c in self.collect()["cases"]], ["OK", "Pending"])  # the intact case carries over
+
+    def test_metadata_cannot_forge_result_keys_and_is_read_from_run_metadata(self):
+        self.write_report(); meta = self.root / "meta.json"
+        for key in ("only", "verifier", "run_id", "cases"):
+            meta.write_text(json.dumps({"feature": "Mock", key: ["TC-mock-0001"]}))
+            with self.assertRaisesRegex(ValueError, key):
+                self.collect(meta)
+        self.assertFalse((self.run / "results.json").exists())
+        meta.write_text(json.dumps({"feature": "Mock feature", "round": 2, "commits": {"FE": "abc1234"}, "run": "run-mock"}))
+        res = self.collect(meta)
+        res["feature"] = "Top-level alias"; (self.run / "results.json").write_text(json.dumps(res))  # not what the report shows
+        page = self.page()
+        for text in ("<h1>Mock feature</h1>", "Round 2", "FE abc1234", "run-mock"):
+            self.assertIn(text, page)
+        self.assertNotIn("Top-level alias", page)
+
+    def test_subset_marker_is_bound_to_the_run_revision(self):
+        self.cases.append({"id": "TC-mock-0002", "small": "second", "expected": ["Saved"]})
+        self.write_report(); res = self.collect(only=["TC-mock-0001"])
+        self.assertEqual((res["only"], [c["id"] for c in res["cases"]]), (["TC-mock-0001"], ["TC-mock-0001"]))
+        for only, error in ((["TC-mock-0001", "TC-mock-0002"], "subset marker"), (["TC-mock-0001", "TC-mock-0001"], "subset marker"), (None, "run revision mismatch")):
+            edited = {k: v for k, v in res.items() if k != "only"} | ({"only": only} if only else {})
+            (self.run / "results.json").write_text(json.dumps(edited))
+            with self.assertRaisesRegex(ValueError, error):
+                self.apply(self.packet(res))
+        full = self.collect()  # a full run that gains a marker naming every case is still another revision
+        (self.run / "results.json").write_text(json.dumps({**full, "only": [c["id"] for c in full["cases"]]}))
+        with self.assertRaisesRegex(ValueError, "run revision mismatch"):
+            self.apply(self.packet(full))
+
+    def test_malformed_packets_name_the_file(self):
+        self.write_report(); self.collect(); packet = self.packet()
+        for body in ("[]", "not json", '{"cases": {}}', json.dumps({**packet, "cases": [1]}), json.dumps({**packet, "cases": [{"id": ["x"]}]})):
+            (self.root / "bad.json").write_text(body)
+            with self.assertRaisesRegex(ValueError, "bad.json"):
+                run_results.verdicts(self.run, self.root / "bad.json")
+        with self.assertRaisesRegex(ValueError, "missing.json"):
+            run_results.verdicts(self.run, self.root / "missing.json")
+        self.assertEqual(self.read()["cases"][0]["status"], "Pending")
+
+    def test_flaky_needs_final_attempt_evidence_and_local_only_is_labelled(self):
+        test = self.record("flaky", evidence=False)
+        test["results"].insert(0, {"status": "failed", "steps": [], "attachments": [
+            {"name": "response", "contentType": "application/json", "body": base64.b64encode(b'{"saved": false}').decode()}]})
+        self.write_report(test); res = self.collect()
+        self.assertEqual((res["cases"][0]["execution_status"], [e["attempt"] for e in res["cases"][0]["evidence"]]), ("Flaky", ["attempt1"]))
+        with self.assertRaisesRegex(ValueError, "absent evidence"):
+            self.apply()
+        self.write_report(); limit = run_results.MAX_BYTES; run_results.MAX_BYTES = 4
+        try:
+            res = self.collect()
+        finally:
+            run_results.MAX_BYTES = limit
+        self.assertTrue(res["cases"][0]["evidence"][0]["local_only"])
+        with self.assertRaisesRegex(ValueError, "absent evidence"):
+            self.apply()
+        self.assertIn("cannot be confirmed from this report", self.page())
+
+    def test_malformed_results_file_is_rejected_not_crashed(self):
+        self.write_report(); res = self.collect()
+        for body in ("null", "[]", '"str"', '{"cases": null}', '{"cases": [1]}'):
+            with self.assertRaisesRegex(ValueError, "malformed results.json"):
+                run_results.validate_result_integrity(json.loads(body), self.run)
+            (self.run / "results.json").write_text(body)
+            with self.assertRaisesRegex(ValueError, "malformed results.json"):
+                self.page()
+        for key in ("result_revision", "case_revision", "case_snapshot", "evidence", "execution_status"):
+            broken = copy.deepcopy(res); del broken["cases"][0][key]
+            with self.assertRaisesRegex(ValueError, "TC-mock-0001"):
+                run_results.validate_result_integrity(broken, self.run)
+        broken = copy.deepcopy(res); del broken["run_id"]
+        with self.assertRaisesRegex(ValueError, "incomplete results"):
+            run_results.validate_result_integrity(broken, self.run)
 
 
 if __name__ == "__main__":

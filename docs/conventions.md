@@ -19,7 +19,8 @@ another repo, or run a real application. Honor the user's scope and secret-file 
 - Ingest new spec, late/partial answers and edited cases **at any state**, before routing. Partial answers stay unresolved;
   a task that has never had questions can proceed without that checkpoint. Retain every existing question ID; use
   `retire-question` with an exact baseline, actor and reason to withdraw/supersede, and `reinstate-question` to reopen.
-  Assumption flags still need approval.
+  A recorded run directory that was lost or cannot be repaired is withdrawn with `retire-run` (actor, reason): its
+  cases wait for a new selection and never count as OK again. Assumption flags still need approval.
   Ingest changes invalidates readiness; use `resume` afterwards. Each new input revision requires current case edits or
   a new keep decision, even when an intermediate spec was never finalized.
 - After **every** cases mutation, including audit fixes and assumption changes: ingest cases and questions as needed,
@@ -77,7 +78,7 @@ dev2-workflow.config.json          # per-project config — written by /dev2-wor
 qa/profile.md                    # project specifics: auth, extra checkpoints, native bridge, errors, data
 qa/common-cases.md               # project common-case checklist
 qa/docker-compose.db.yml         # local DB for the project's engine
-qa/restore-db.sh                 # only for non-MSSQL DBs: <container> <dump> <db_name> -> fresh restore, prints BACKUP_FINISH_DATE=
+qa/restore-db.sh                 # only for engines without a built-in restore script: <container> <dump> <db_name> -> fresh restore, prints BACKUP_FINISH_DATE=
 qa/e2e.env                       # env for the repo's tests/e2e-playwright/ tests (found via ~/.dev2-workflow/projects.json)
 qa/last-dump.json                # test-run: {"path", "backup_date"} of the last restored dump, offered for reuse
 
@@ -138,8 +139,13 @@ qa/_golden-<case>/               # golden-check scratch feature, recreated every
   step / waiting_on pair the flow does not have (the list is `STATES` in the script). Never write the file by hand.
 - Review and deploy belong to a **run**, not the feature: `status.py run <run> reviewed | deployed <url>` records them
   in `<run>/state.json`, bound to that run's `results.json` content — a re-run pass needs a new review and deploy.
-- `status.py next qa/<feature>` is what qa-flow routes by: it reads the status and the files (answers not processed,
-  diffs / answers not applied, cases changed since the audit, the newest full run's state and fix plan).
+  `deployed` is refused while OK/Flaky results have no applied verdicts, and on an engine task until `resume` says
+  `close_local`/`done_local`. The feature of a run is the nearest ancestor holding `status.json` or `task.json`, so
+  engine runs under `TASK/runs/` update the task's `status.json` too.
+- `status.py next qa/<feature>` is what qa-flow routes a **legacy** feature by: it reads the status and the files (answers
+  not processed, diffs / answers not applied, cases changed since the audit, the newest full run's state and fix plan).
+  On a feature with `task.json` and no step it answers `engine`; its open-question count follows the engine's rule
+  (`Withdrawn`/`Superseded` are resolved).
 - **Round** = a result block of the test case Excel (1ST TEST, 2ND TEST …, `meta.json` `round`); a new round is a new
   full run after the devs fixed the app. **Pass** = one Playwright pass inside a run (`PW_PASS=-pass<n>`, test-run
   "Re-run pass") that re-runs some cases after test-script fixes; the run's report merges its passes.

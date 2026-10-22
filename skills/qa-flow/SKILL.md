@@ -12,13 +12,12 @@ no workspace for this repo → run `dev2-workflow:setup` first (documents-only m
 
 **Which router.** A feature with an engine workspace (`TASK/task.json`) follows the engine: every engine call is
 `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`, and approvals, result freshness and closure come only
-from its records. A feature without a TASK follows the legacy flow state (`status.py next`, below). Never let
+from its records. A feature without a TASK follows the legacy flow state (`status.py next`, below; on a feature that has a
+`task.json` it answers `engine`). Never let
 `status.json`, an older revision or an earlier conversation stand in for an engine record; `status.py` may mirror the
 step pointer and the code-mode ticket of an engine-tracked feature, but it grants nothing. Code mode (`--code`) is
-recorded with `status.py put code=<ticket>` for either router; an engine task runs spec-to-code once
-`independent_audit_and_approval` has passed and before `plan_run`.
-
-A new spec file given at any point → run `dev2-workflow:spec-diff` first, then continue below.
+recorded with `uv run PLUGIN/scripts/status.py put qa/<feature> code=<ticket>` for either router; an engine task runs
+spec-to-code once `independent_audit_and_approval` has passed and before `plan_run` (see the `plan_run` row).
 
 ## Engine tasks
 
@@ -38,10 +37,10 @@ Call `resume` and follow its `next_action`:
 | `reconfigure_selection` | replace obsolete smoke IDs through `configure-selection` with actor/reason/current revision; finalize and reapprove |
 | `answer_questions_or_approve_assumptions` | wait for missing answers or explicit revision-bound assumptions approval |
 | `independent_audit_and_approval` | testcase-audit on the current source snapshot; finalize accepted edits, then approve that exact baseline |
-| `plan_run` | test-run only for authorized available runtime capabilities and the engine-selected cases |
-| `reconcile_run` | inspect `run_sync` paths/reasons, repair or verify changed local results and `record-run`; never substitute manual OK |
+| `plan_run` | code mode (`status.json` `code` set, spec-to-code not yet `committed`) → spec-to-code first; then test-run only for authorized available runtime capabilities and the engine-selected cases |
+| `reconcile_run` | inspect `run_sync` paths/reasons, repair or verify changed local results and `record-run`; never substitute manual OK; a lost or unrepairable superseded run dir → `retire-run` with actor/reason (its cases need a new selection) |
 | `review_results` | inspect NG/Pending/Not test/Flaky, triage or manual evidence intake; plan retest as needed |
-| `resolve_issues` | impact → triage → proposal/review → patch artifact/review → full impacted retest; if all primary cases are obsolete, use explicit `retire-issue`; environment/manual/spec issues with partly obsolete scope bind the surviving cases through an approved proposal with `retired_cases` (no patch) |
+| `resolve_issues` | impact → triage → proposal/review → patch artifact/review → full impacted retest; an issue closes only on results from a selection planned after its triage (`plan` adds every open issue's scope); if all primary cases are obsolete, use explicit `retire-issue`; environment/manual/spec issues with partly obsolete scope bind the surviving cases through an approved proposal with `retired_cases` (no patch); triage/proposal/manual JSON carry only their documented keys |
 | `review_retired_scope` | no active cases remain; obtain `approve no-cases` with exact baseline and scope evidence per local-workflow.md; completion must not claim tests passed |
 | `budget_exhausted_incomplete` | report incomplete coverage; request a changed budget/scope decision before a new plan |
 | `close_local` | export local report/Excel results, obtain review and call `close --actor <human>` |

@@ -7,7 +7,11 @@ description: Build the HTML report for a test run, write results back into the t
 
 Read `PLUGIN/docs/conventions.md` first. Input: the run dir (default: latest `qa/<feature>/run-*`). No run with a
 `results.json` → `/dev2-workflow:test-run` first. A run whose `results.json` has no `verifier` block (verdicts never
-applied) → its OKs are unverified: say so to the dev before deploying.
+applied) → its OKs are unverified: `status.py run … deployed` refuses it; apply the verdicts first.
+
+**Engine task** (`TASK/task.json` exists): publish only what the engine has accepted — `uv run PLUGIN/scripts/workflow_cli.py
+--workspace TASK resume` must return `close_local` or `done_local`; anything else → stop and route through
+`/dev2-workflow:qa-flow`. `status.py run <run> deployed` enforces the same gate; `status.json` never stands in for it.
 
 0. A subset run (`only` in its `results.json`) is never deployed or written to the Excel: tell the dev and stop.
    Review is a fact about this run, not the feature: `uv run PLUGIN/scripts/status.py next qa/<feature>` shows it for the

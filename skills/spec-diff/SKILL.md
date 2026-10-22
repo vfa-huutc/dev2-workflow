@@ -26,11 +26,18 @@ including after approval/run/closure; ingest it before resume and never reuse pr
    Each change is annotated with matching **old sheet and cell rectangle**; sheet removals/renames are explicit records.
    Missing sheet metadata in trace produces `annotation_warnings`: resolve it, never treat unrelated sheets as matches.
    Each change is annotated with the spec item(s) whose `ref` ranges contain it (old coordinates); `(new item?)` = outside
-   every item. `[strikethrough only]` = the client deleted that requirement; `[new strikethrough]` = partly deleted.
+   every item. `[strikethrough only]` = the client deleted that requirement; `[new strikethrough]` = partly deleted;
+   `[strikethrough removed]` = the strike was taken off, the requirement is back (reinstated, not deleted);
+   `[strikethrough moved]` = same text but another part is struck now — re-read which part is deleted.
+   A cell's text also carries ` [formula: =…]` (the calc rule behind a cached value), ` [list: …]` (dropdown choices),
+   ` [link: …]` and ` [hidden format]`, so a changed rule, choice list or link is a change even when the shown value is not.
+   `sheet X: hidden -> visible` = a version was reinstated by unhiding it. A line starting `!` … `paired by position`
+   means that block was too large to align by content: an inserted row shifts the changes after it — read them with care.
    Read every CHANGED / ADDED / REMOVED cell in context (open the new sheet dump around it). Version notes the client added
    (e.g. `【v1.5】…` rows) explain intent — quote them.
    Compare the two sheets' `visuals` in `index.json`: new/changed shapes or images → ask for screenshots as in
-   spec-analyze step 4.
+   spec-analyze step 4. `sheet X: chart sheet — needs screenshot` (index.json `"chartsheet": true`) cannot be diffed:
+   ask for a screenshot of the old and the new chart.
 3. Check the item annotation of each change in context; content outside every existing item → a new item `S-<sheetNo>-<next nn>` (keep the old sheetNo prefix so ids stay stable).
 4. Write `qa/<feature>/spec-diff-<ver>.md`: for each change — item id, before / after (quoted verbatim), meaning,
    impacted test cases (from `trace.json`), proposed action per case: `update expected` / `update data` / `new case (kind)`

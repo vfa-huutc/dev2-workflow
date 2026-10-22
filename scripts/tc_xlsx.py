@@ -11,9 +11,13 @@ templates/Testcase_template.xlsx); a project with another template passes --layo
   uv run tc_xlsx.py import  <team.xlsx> <working copy.xlsx> --sheet S --feature F --layout L [--rows 544-633] > cases.json
         existing hand-written test cases: copies the workbook (the original is never touched), gives every case row a
         stable id TC-<F>-NNNN in the layout's (hidden) id column — ids already there are kept on re-import — fills
-        merged / blank large & medium items down, and prints cases.json. Results are then written to the working copy.
+        merged / blank large & medium items down, and prints cases.json. Results are then written to the working copy,
+        and later imports read the working copy (that is where the ids live): importing the id-less original again
+        over a working copy that has ids is refused unless --renumber starts a new sequence.
         Struck text is removed text: struck runs are dropped and fully struck rows left out (one that had an id becomes
-        obsolete). Hidden rows are imported and listed: a filter or a collapsed group hides rows the same way.
+        obsolete); a row whose Expected is entirely struck is imported obsolete. Hidden rows are imported and listed:
+        a filter or a collapsed group hides rows the same way. A row deleted outright (not struck) keeps its id as an
+        obsolete case so nothing disappears silently. stderr ends with one `import-notes {...}` JSON line.
         --rows limits it to one feature's rows of a sheet that holds several.
   uv run tc_xlsx.py relabel <template.xlsx> <out.xlsx> --lang en[,ja,vi,ko] [--layout L]   (header language variant)
   uv run tc_xlsx.py layout                                               -> print the default layout JSON
@@ -82,7 +86,9 @@ def load_metadata(wb):
             continue
         ident = (kind, sheet, key)
         pieces = chunks.setdefault(ident, {})
-        if not isinstance(part, int) or part < 0 or part in pieces or not isinstance(payload, str):
+        if isinstance(part, float) and part.is_integer():
+            part = int(part)  # some editors save integers as 0.0
+        if not isinstance(part, int) or isinstance(part, bool) or part < 0 or part in pieces or not isinstance(payload, str):
             raise ValueError("invalid or duplicate artifact metadata chunk")
         pieces[part] = payload
     out = {}
@@ -128,9 +134,48 @@ def stale_comment(cell, stale):
     cell.comment = Comment(text, old.author if old else "dev2-workflow") if text else None
 
 
+def plain(value):
+    """Rich text reads as its text; other values pass through."""
+    return str(value) if isinstance(value, CellRichText) else value
+
+
 def round_values(ws, r, L):
-    return {str(n): {key: ws[f"{col}{r}"].value for key, col in zip(("date", "tester", "result", "note"), cols)}
+    return {str(n): {key: plain(ws[f"{col}{r}"].value) for key, col in zip(("date", "tester", "result", "note"), cols)}
             for n, cols in L["rounds"].items() if any(ws[f"{col}{r}"].value not in (None, "") for col in cols)}
+
+
+def case_meta(metadata, key, c, existing_results):
+    """Revision bookkeeping for one case row: results of an earlier revision become stale history."""
+    previous = metadata.get(key)
+    revision = case_revision(c)
+    meta = copy.deepcopy(previous) if previous else {"history": [], "stale_rounds": [], "round_revisions": {}}
+    changed = previous is not None and previous["revision"] != revision
+    if changed or (existing_results and not previous):
+        meta["history"].append({"revision": previous.get("revision") if previous else None,
+                                "case": previous.get("case_snapshot") if previous else None,
+                                "results": existing_results, "reason": "case_changed" if previous else "unverified_legacy"})
+        meta["stale_rounds"] = sorted(set(meta.get("stale_rounds", [])) | set(existing_results))
+    meta["revision_changed"] = bool(meta.get("revision_changed") or changed)
+    meta.update(revision=revision, case_snapshot={k: c[k] for k in CASE_FIELDS if k in c})
+    metadata[key] = meta
+    return meta
+
+
+def split_trace(text):
+    """Trace cell -> (obsolete, kind, trace). The OBSOLETE prefix is a flag, never part of the trace."""
+    text = str(text or "")
+    obsolete = text.startswith("OBSOLETE")
+    text = re.sub(r"^(?:OBSOLETE;?\s*)+", "", text)
+    m = re.match(r"\[(\w+)\] ?(.*)", text, re.S)
+    return obsolete, (m[1] if m else None), (m[2] if m else text)
+
+
+def free_row(ws, L, start):
+    """First row at or after start whose case columns are empty: never overwrite a hand-written row."""
+    r = start
+    while any(ws[f"{col}{r}"].value not in (None, "") for col in (*L["cols"].values(), L["id_col"])):
+        r += 1
+    return r
 
 
 def load_layout(path):
@@ -144,7 +189,7 @@ def id_rows(ws, L):
     first, col = L["first_row"], L["id_col"]
     rows = {}
     for r in range(first, ws.max_row + 1):
-        value = ws[f"{col}{r}"].value
+        value = plain(ws[f"{col}{r}"].value)
         if value:
             if value in rows:
                 raise ValueError(f"duplicate case id in workbook: {value}")
@@ -173,7 +218,7 @@ def write(cases_path, out, template, L, project):
     spec = json.loads(Path(cases_path).read_text())
     validate_cases(spec, require_expected=False)
     sheet = spec["sheet"][:31]
-    wb = openpyxl.load_workbook(out if Path(out).exists() else template)
+    wb = openpyxl.load_workbook(out if Path(out).exists() else template, rich_text=True)  # keep the team's struck runs
     metadata = load_metadata(wb)
     cov = L.get("cover")
     if project and cov and cov["sheet"] in wb.sheetnames:
@@ -190,25 +235,12 @@ def write(cases_path, out, template, L, project):
         ws.sheet_view.tabSelected = False
     first = L["first_row"]
     rows = id_rows(ws, L)
-    nxt = max([first - 1, *rows.values()]) + 1
+    nxt = free_row(ws, L, max([first - 1, *rows.values()]) + 1)
     for c in spec["cases"]:
         r = rows.get(c["id"])
-        key = ("case", sheet, c["id"])
-        previous = metadata.get(key)
-        revision = case_revision(c)
-        meta = copy.deepcopy(previous) if previous else {"history": [], "stale_rounds": [], "round_revisions": {}}
-        existing_results = round_values(ws, r, L) if r is not None else {}
-        changed = previous is not None and previous["revision"] != revision
-        if changed or (existing_results and not previous):
-            meta["history"].append({"revision": previous.get("revision") if previous else None,
-                                    "case": previous.get("case_snapshot") if previous else None,
-                                    "results": existing_results, "reason": "case_changed" if previous else "unverified_legacy"})
-            meta["stale_rounds"] = sorted(set(meta.get("stale_rounds", [])) | set(existing_results))
-        meta["revision_changed"] = bool(meta.get("revision_changed") or changed)
-        meta.update(revision=revision, case_snapshot={k: c[k] for k in CASE_FIELDS if k in c})
-        metadata[key] = meta
+        meta = case_meta(metadata, ("case", sheet, c["id"]), c, round_values(ws, r, L) if r is not None else {})
         if r is None:
-            r, nxt = nxt, nxt + 1
+            r, nxt = nxt, free_row(ws, L, nxt + 1)
             if r != first:
                 copy_row_style(ws, first, r)
             if L.get("no_col"):
@@ -222,7 +254,7 @@ def write(cases_path, out, template, L, project):
             ws[f"{col}{r}"] = v
         if L.get("trace_col"):
             kind = f"[{c['kind']}] " if c.get("kind") else ""
-            ws[f"{L['trace_col']}{r}"] = ("OBSOLETE; " if c.get("obsolete") else "") + kind + c.get("trace", "")
+            ws[f"{L['trace_col']}{r}"] = ("OBSOLETE; " if c.get("obsolete") else "") + kind + split_trace(c.get("trace", ""))[2]
         for rnd, cols in L["rounds"].items():
             stale_comment(ws[f"{cols[2]}{r}"], str(rnd) in meta["stale_rounds"])
     fix_summary(ws, L, max(nxt - 1, first))
@@ -234,7 +266,7 @@ def write(cases_path, out, template, L, project):
 def results(results_path, out, sheet, rnd, date, L):
     res = json.loads(Path(results_path).read_text())["cases"]
     validate_cases({"cases": res}, require_expected=False)
-    wb = openpyxl.load_workbook(out)
+    wb = openpyxl.load_workbook(out, rich_text=True)  # keep the team's struck runs
     metadata = load_metadata(wb)
     ws = wb[sheet]
     rows = id_rows(ws, L)
@@ -245,7 +277,7 @@ def results(results_path, out, sheet, rnd, date, L):
         if r is None:
             missing.append(c["id"])
             continue
-        tester, result = ws[f"{tcol}{r}"].value, ws[f"{rcol}{r}"].value
+        tester, result = plain(ws[f"{tcol}{r}"].value), plain(ws[f"{rcol}{r}"].value)
         if (tester and tester != AUTO) or (result and not tester):
             skipped.append(c["id"])  # a human already filled this round: never overwrite
             continue
@@ -298,11 +330,9 @@ def read(path, sheet, L):
         c = {k: ws[f"{col}{r}"].value or "" for k, col in L["cols"].items()}
         c["expected"] = [x[2:] if x.startswith("- ") else x for x in str(c.get("expected", "")).split("\n") if x.strip()]
         c["id"] = tc
-        c["trace"] = (ws[f"{L['trace_col']}{r}"].value or "") if L.get("trace_col") else ""
-        c["obsolete"] = c["trace"].startswith("OBSOLETE")
-        m = re.match(r"(?:OBSOLETE; )?\[(\w+)\] ?(.*)", c["trace"])
-        if m:
-            c["kind"], c["trace"] = m[1], ("OBSOLETE; " if c["obsolete"] else "") + m[2]
+        c["obsolete"], kind, c["trace"] = split_trace(ws[f"{L['trace_col']}{r}"].value if L.get("trace_col") else "")
+        if kind:
+            c["kind"] = kind
         if ("case", sheet, tc) in metadata:
             c["artifact_metadata"] = metadata[("case", sheet, tc)]
         out.append(c)
@@ -324,17 +354,18 @@ def live_text(cell):
     if isinstance(v, CellRichText):
         # a run with its own font decides its strike; a plain run inherits the cell font
         text = "".join(("" if i.font.strike else i.text) if isinstance(i, TextBlock) else ("" if whole else str(i)) for i in v)
-        return text.strip(), bool(str(v).strip())
+        return text.replace("\r\n", "\n").strip(), bool(str(v).strip())
     if isinstance(v, float) and v.is_integer():
         v = int(v)
     text = "" if whole else (v.isoformat(sep=" ") if isinstance(v, datetime.datetime) else str(v))
-    return text.strip(), bool(str(v).strip())
+    return text.replace("\r\n", "\n").strip(), bool(str(v).strip())
 
 
 def team_rows(ws, L, rows=None):
     """Case rows of a hand-written sheet (load it with rich_text=True, data_only=True). Merged cells and blank large /
     medium items are carried down; rows whose small item and expected are entirely struck are left out. Hidden rows stay
     (flagged `hidden`): Excel hides filtered-out and collapsed rows the same way, so hiding proves nothing.
+    A row with only its small item or only its Expected struck is flagged `partly_struck` (a list of the struck keys).
     Returns (cases, struck): cases = [{"row", "no", "hidden", <layout keys>: text}], struck = [row, ...]."""
     carry = {}
     for m in ws.merged_cells.ranges:  # a merged label belongs to every cell of its range
@@ -343,7 +374,15 @@ def team_rows(ws, L, rows=None):
             for c in range(m.min_col, m.max_col + 1):
                 carry[(r, c)] = top
     lo, hi = rows or (L["first_row"], ws.max_row)
+    if rows and (lo > hi or hi < L["first_row"] or lo > ws.max_row):
+        raise ValueError(f"--rows {lo}-{hi} selects no case rows (sheet rows {L['first_row']}-{ws.max_row})")
     cases, struck, last = [], [], {}
+    for r in range(L["first_row"], max(lo, L["first_row"])):  # a block's label may start above --rows
+        for k in ("large", "medium"):
+            cell = ws[f"{L['cols'][k]}{r}"]
+            text, _ = live_text(carry.get((r, cell.column), cell))
+            if text:
+                last[k] = text
     for r in range(max(lo, L["first_row"]), min(hi, ws.max_row) + 1):
         c, had = {"row": r}, {}
         for k, col in L["cols"].items():
@@ -359,44 +398,71 @@ def team_rows(ws, L, rows=None):
         if not (c.get("small") or c.get("expected")):
             struck.append(r)
             continue
-        c["hidden"] = bool(ws.row_dimensions[r].hidden)
+        c["partly_struck"] = [k for k in ("small", "expected") if had.get(k) and not c.get(k)]
+        dim = ws.row_dimensions[r]
+        c["hidden"] = bool(dim.hidden) or dim.height == 0
         no = ws[f"{L['no_col']}{r}"].value if L.get("no_col") else None
         c["no"] = int(no) if isinstance(no, (int, float)) and float(no).is_integer() else None
         cases.append(c)
     return cases, struck
 
 
-def import_sheet(src, out, sheet, feature, L, rows=None):
+def import_sheet(src, out, sheet, feature, L, rows=None, renumber=False):
     texts = openpyxl.load_workbook(src, rich_text=True, data_only=True)[sheet]  # what the sheet shows
     found, struck = team_rows(texts, L, rows)
     wb = openpyxl.load_workbook(src, rich_text=True)  # the working copy keeps formulas and formatting
     ws = wb[sheet]
     cols, idc = L["cols"], L["id_col"]
-    used = [int(m[1]) for r in range(L["first_row"], ws.max_row + 1)
-            if (m := re.match(rf"TC-{re.escape(feature)}-(\d{{4}})$", str(ws[f"{idc}{r}"].value or "")))]
-    n, cases = max(used, default=0), []
+    mine = re.compile(rf"TC-{re.escape(feature)}-(\d{{4,}})$")
+    def ids_in(sheet_, lo=L["first_row"], hi=None):
+        return {str(plain(sheet_[f"{idc}{r}"].value)): r for r in range(lo, (hi or sheet_.max_row) + 1)
+                if mine.match(str(plain(sheet_[f"{idc}{r}"].value) or ""))}
+    src_ids = ids_in(ws)
+    previous = {}
+    if Path(out).exists() and Path(out).resolve() != Path(src).resolve():
+        old_wb = openpyxl.load_workbook(out, rich_text=True)
+        if sheet in old_wb.sheetnames:
+            previous = ids_in(old_wb[sheet], *(rows or (L["first_row"], None)))
+        if previous and not src_ids and not renumber:
+            raise ValueError(f"{src} carries no {feature} ids while the working copy {out} does: import from the working copy "
+                             f"(ids live there), or pass --renumber to start a new id sequence")
+    n, cases, notes = max((int(mine.match(k)[1]) for k in src_ids), default=0), [], {"garbage_ids": [], "formula_cells": []}
     for f in found:
         r = f["row"]
-        tc = ws[f"{idc}{r}"].value
+        tc = plain(ws[f"{idc}{r}"].value)
+        if tc not in (None, "") and not mine.match(str(tc)):
+            if re.match(r"TC-.+-\d{4,}$", str(tc)):
+                raise ValueError(f"row {r}: id {tc} belongs to another feature; check --rows")
+            notes["garbage_ids"].append({"row": r, "value": str(tc)})
+            tc = None
         if not tc:
             n += 1
             tc = ws[f"{idc}{r}"] = f"TC-{feature}-{n:04d}"
+        for k, col in cols.items():  # a formula loses its cached value when openpyxl saves: keep the shown text
+            if isinstance(ws[f"{col}{r}"].value, str) and ws[f"{col}{r}"].value.startswith("="):
+                notes["formula_cells"].append({"row": r, "col": col, "formula": ws[f"{col}{r}"].value})
+                ws[f"{col}{r}"] = f[k]
         c = {k: f[k] for k in cols}
         c["expected"] = expected_lines(c.get("expected"))
-        c["id"] = tc
-        c["trace"] = str(ws[f"{L['trace_col']}{r}"].value or "") if L.get("trace_col") else ""
-        c["obsolete"] = c["trace"].startswith("OBSOLETE")
-        m = re.match(r"(?:OBSOLETE; )?\[(\w+)\] ?(.*)", c["trace"])
-        if m:
-            c["kind"], c["trace"] = m[1], ("OBSOLETE; " if c["obsolete"] else "") + m[2]
+        c["id"] = str(tc)
+        c["obsolete"], kind, c["trace"] = split_trace(ws[f"{L['trace_col']}{r}"].value if L.get("trace_col") else "")
+        if kind:
+            c["kind"] = kind
+        if "expected" in f["partly_struck"]:  # the whole Expected was struck: the case is gone, even if the title stayed
+            c["obsolete"] = True
         cases.append(c)
     # a row an earlier import gave an id and the team has since struck: obsolete, so its test is deleted
     for r in struck:
-        tc = ws[f"{idc}{r}"].value
+        tc = plain(ws[f"{idc}{r}"].value)
         if tc:
-            cases.append({**{k: "" for k in cols}, "expected": [], "id": tc, "trace": "OBSOLETE; struck in the team sheet",
-                          "obsolete": True})
+            cases.append({**{k: "" for k in cols}, "expected": [], "id": str(tc), "trace": "struck in the team sheet", "obsolete": True})
+    # a row deleted outright keeps its id: cases never disappear silently
+    deleted = sorted(set(previous) - {c["id"] for c in cases})
+    for tc in deleted:
+        cases.append({**{k: "" for k in cols}, "expected": [], "id": tc, "trace": "row deleted in the team sheet", "obsolete": True})
     for rng in list(ws.merged_cells.ranges):  # merged large/medium labels: the value lives in the top-left cell only
+        if rng.min_row < L["first_row"]:
+            continue  # header banners stay merged
         top = ws.cell(rng.min_row, rng.min_col).value
         ws.unmerge_cells(str(rng))
         for row in ws.iter_rows(min_row=rng.min_row, max_row=rng.max_row, min_col=rng.min_col, max_col=rng.max_col):
@@ -407,14 +473,30 @@ def import_sheet(src, out, sheet, feature, L, rows=None):
             if not ws[f"{cols[k]}{f['row']}"].value:
                 ws[f"{cols[k]}{f['row']}"] = f[k]
     ws.column_dimensions[idc].hidden = True
-    wb.save(out)
+    metadata = load_metadata(wb)  # results written later need the revision each row was imported with
+    for c in cases:
+        r = ids_in(ws).get(c["id"])
+        case_meta(metadata, ("case", sheet, c["id"]), c, round_values(ws, r, L) if r is not None else {})
+    save_metadata(wb, metadata)
+    save_workbook(wb, out)
     json.dump({"sheet": sheet, "cases": cases}, sys.stdout, ensure_ascii=False, indent=1)
     hidden = [f["row"] for f in found if f["hidden"]]
+    partly = {str(f["row"]): f["partly_struck"] for f in found if f["partly_struck"]}
     print(f"\nimported {len(found)} cases -> {Path(out).resolve()} (ids in hidden column {idc}); "
           f"left out: {len(struck)} struck rows", file=sys.stderr)
     if hidden:
         print(f"imported {len(hidden)} hidden rows {hidden[:20]}{' …' if len(hidden) > 20 else ''}: a filter or collapsed "
               "group may hide them — ask the dev which are live; a removed case is struck through", file=sys.stderr)
+    if partly:
+        print(f"partly struck rows {partly}: a struck Expected makes the case obsolete; a struck title alone keeps it — confirm with the dev", file=sys.stderr)
+    if deleted:
+        print(f"ids whose rows were deleted (not struck), now obsolete: {deleted}", file=sys.stderr)
+    for note in notes["garbage_ids"]:
+        print(f"row {note['row']}: ignored non-id value {note['value']!r} in the id column; assigned a new id", file=sys.stderr)
+    for note in notes["formula_cells"]:
+        print(f"row {note['row']}: formula {note['formula']} in {note['col']} replaced by its shown value in the working copy", file=sys.stderr)
+    print("import-notes " + json.dumps({"hidden_rows": hidden, "struck_rows": struck, "partly_struck": partly, "deleted_ids": deleted,
+                                        **notes}, ensure_ascii=False), file=sys.stderr)
 
 
 def coverage(cases_path, na_path=None, trace_path=None):
@@ -489,6 +571,7 @@ def main(argv=None):
     rd = sub.add_parser("read"); rd.add_argument("path"); rd.add_argument("--sheet", required=True)
     im = sub.add_parser("import"); im.add_argument("src"); im.add_argument("out"); im.add_argument("--sheet", required=True)
     im.add_argument("--feature", required=True); im.add_argument("--rows", help="FIRST-LAST: one feature's rows")
+    im.add_argument("--renumber", action="store_true", help="import the id-less original again and start a new id sequence")
     rl = sub.add_parser("relabel"); rl.add_argument("template"); rl.add_argument("out"); rl.add_argument("--lang", required=True)
     sub.add_parser("layout")
     cv = sub.add_parser("coverage"); cv.add_argument("cases"); cv.add_argument("--na"); cv.add_argument("--trace")
@@ -512,7 +595,7 @@ def main(argv=None):
         m = re.fullmatch(r"(\d+)-(\d+)", a.rows or "")
         if a.rows and not m:
             sys.exit(f"--rows wants FIRST-LAST, got {a.rows!r}")
-        import_sheet(a.src, a.out, a.sheet, a.feature, L, (int(m[1]), int(m[2])) if m else None)
+        import_sheet(a.src, a.out, a.sheet, a.feature, L, (int(m[1]), int(m[2])) if m else None, a.renumber)
     else:
         relabel(a.template, a.out, a.lang.split(","), L)
 
