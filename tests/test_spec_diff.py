@@ -106,7 +106,7 @@ def main():
             parts = {n: z.read(n) for n in z.namelist()}
         xml = parts["xl/worksheets/sheet1.xml"].decode()
         for ref, (t, v) in values.items():
-            xml = re.sub(rf'<c r="{ref}"([^>]*)>(<f[^>]*>[^<]*</f>)<v></v></c>',
+            xml = re.sub(rf'<c r="{ref}"([^>]*)>(<f[^>]*>[^<]*</f>)(?:<v></v>|<v\s*/>)</c>',
                          lambda m: f'<c r="{ref}"{m[1]}{f" t={json.dumps(t)}" if t else ""}>{m[2]}<v>{v}</v></c>', xml)
         parts["xl/worksheets/sheet1.xml"] = xml.encode()
         with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:

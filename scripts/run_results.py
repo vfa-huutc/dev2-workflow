@@ -571,7 +571,10 @@ def report(run_dir, trace_path=None):
     res = json.loads((run / "results.json").read_text())
     if not isinstance(res, dict) or not isinstance(res.get("cases"), list) or any(not isinstance(c, dict) for c in res["cases"]):
         raise ValueError("malformed results.json: expected an object whose cases are objects; collect again")
-    problems = integrity_problems(res, run)  # only the cases an error names lose their verdict; the rest stay carry-over-able
+    # A run collected before results schema 2 (in flight when the engine landed) is shown as it is: its verdicts are
+    # unbound, not invalid. Rewriting it here would turn every verified OK into Pending just by rebuilding the page.
+    legacy = res.get("schema_version") is None
+    problems = {} if legacy else integrity_problems(res, run)  # only the cases an error names lose their verdict
     integrity_error = "; ".join(dict.fromkeys(problems.values()))
     if problems:
         for i, err in problems.items():
@@ -646,6 +649,9 @@ def report(run_dir, trace_path=None):
                  f"<p class=hint>Run: {esc(res.get('run_id', 'legacy'))} · Revision: {esc(res.get('run_revision', 'unbound'))}</p>")
     if integrity_error:
         readiness += f"<p class=NG>Verification invalidated: {esc(integrity_error)}</p>"
+    if legacy:
+        readiness += ("<p class=Pending>Results from before schema 2: verdicts are unbound (not revision-checked). "
+                      "Collect again to integrity-check this run.</p>")
     if res.get("quarantined"):
         readiness += "<details><summary>Quarantined reports</summary><ul>" + "".join(
             f"<li>{esc(q['id'])}: {esc(q['reason'])} ({esc(q['pass'])})</li>" for q in res["quarantined"]) + "</ul></details>"

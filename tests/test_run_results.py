@@ -215,6 +215,19 @@ def main():
         except ValueError as e:
             assert msg in str(e), (bad, e)
     assert json.loads((sub / "results.json").read_text()) == subset
+    # a run collected before schema 2 (no schema_version) is reported as it is: verified OKs stay OK, the file is not
+    # rewritten, and the page says the verdicts are unbound
+    lg = d / "legacy-run"; (lg / "report").mkdir(parents=True)
+    legacy_res = {"feature": "buy", "verifier": {"checked": 1, "pending": 0},
+                  "cases": [{"id": "TC-buy-0001", "title": "TC-buy-0001 ok", "status": "OK", "note": "", "reason": "",
+                             "evidence": [], "expectations": [{"text": "Error screen", "status": "pass"}]}]}
+    (lg / "results.json").write_text(json.dumps(legacy_res))
+    before = (lg / "results.json").read_text()
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.report(lg)
+    assert (lg / "results.json").read_text() == before, "report rewrote a legacy results.json"
+    page = (lg / "report/index.html").read_text()
+    assert "verdicts are unbound" in page and "<b>1</b>" in page.split("class='s OK'>OK</span>")[1][:12], page[:300]
     print("ok")
 
 
