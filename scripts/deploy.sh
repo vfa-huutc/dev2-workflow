@@ -3,6 +3,7 @@
 #   deploy.sh <report_dir> <pages_project> <vfa_account_id> [branch]
 # ONE Pages project per client project (config.cloudflare.pages_project, e.g. qa-report-robo-batch), shared by every
 # feature and run; each run is a preview deployment on branch <feature>-<run> inside it — never a new project per run.
+# Production (branch main, https://<project>.pages.dev) is an index of every deployed run (scripts/pages_index.py).
 # Basic Auth = scripts/pages/functions/_middleware.js, uploaded with every deploy. Its credentials are the Pages secrets
 # REPORT_USER / REPORT_PASSWORD, (re)set before each deploy from $REPORT_AUTH, else ~/.dev2-workflow/report-auth/<project>
 # (one line "user:password", outside any repo), else the shared default below. Never printed or put on a command line.
@@ -100,3 +101,15 @@ protected "$PURL" || exit 3
 URL=$(deploy "$DIR" "$BRANCH") || exit 1
 protected "$URL" || { echo "Do not share this link." >&2; exit 3; }
 echo "REPORT_URL=$URL"
+
+# 5. Production = an index of every deployed run (newest first, per feature), so the project's own domain is not empty.
+#    The report above is already published: an index problem is reported, it does not undo the run's deploy.
+IDX=$(mktemp -d)
+if (cd "$PAGES" && "${WRANGLER[@]}" pages deployment list --project-name "$PROJECT" --environment preview --json) > "$IDX/deployments.json" 2>/dev/null &&
+   python3 "$(dirname "$0")/pages_index.py" "$IDX/deployments.json" "$IDX/site" "$PROJECT" >/dev/null &&
+   IURL=$(deploy "$IDX/site" main); then
+  protected "$IURL" || { echo "The project index is not protected — do not share https://$PROJECT.pages.dev." >&2; exit 3; }
+  echo "INDEX_URL=https://$PROJECT.pages.dev"
+else
+  echo "WARN: could not update the project index (production); the run's report above is deployed." >&2
+fi

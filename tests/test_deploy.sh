@@ -9,7 +9,10 @@ case "$*" in
   *"project list"*) printf '│ Project Name │ Project Domains       │ Git Provider │ Last Modified │\n│ qa-report-x  │ qa-report-x.pages.dev │ No           │ 1 day ago     │\n';;
   *"project create"*) touch "$(dirname "$0")/created-$4";;
   *"secret put"*) echo "$*=$(cat)" >> "$FAKE_LOG";;
-  *"pages deploy"*) [[ -f functions/_middleware.js ]] || exit 1; echo "Deployment complete! https://abc.qa-report-x.pages.dev";;
+  *"deployment list"*) echo '[{"Branch":"feat-run-20261021-1730","Deployment":"https://d1.qa-report-x.pages.dev"},{"Branch":"access-check","Deployment":"https://p.qa-report-x.pages.dev"}]';;
+  *"pages deploy"*) [[ -f functions/_middleware.js ]] || exit 1
+    [[ "$*" == *"--branch main"* ]] && cp "$3/index.html" "$(dirname "$0")/index-deployed.html"
+    echo "Deployment complete! https://abc.qa-report-x.pages.dev";;
 esac
 W
 cat > "$tmp/curl" <<'C'
@@ -23,7 +26,7 @@ C
 chmod +x "$tmp/wrangler" "$tmp/curl"; mkdir "$tmp/rep"; echo x > "$tmp/rep/index.html"
 export FAKE_LOG="$tmp/log" FAKE_WANT='user = "qa:p\"w\\x"' PATH="$tmp:$PATH" HOME="$tmp/home"
 sed "s|WRANGLER=(npx --yes wrangler@4.147.0)|WRANGLER=($tmp/wrangler)|; s|sleep 5|:|" "$here/scripts/deploy.sh" > "$tmp/d.sh"
-ln -s "$here/scripts/pages" "$tmp/pages"; trap 'rm -rf "$tmp"' EXIT
+ln -s "$here/scripts/pages" "$tmp/pages"; ln -s "$here/scripts/pages_index.py" "$tmp/pages_index.py"; trap 'rm -rf "$tmp"' EXIT
 fail=0
 check() {  # check <anon code> <authed code> <account> <project> <expected exit> [REPORT_AUTH]
   : > "$FAKE_LOG"
@@ -41,6 +44,10 @@ secrets() {  # secrets <user> <password> — both set for production and preview
 }
 A=68ade6e915535e84a24015c51b90317b
 check 401 200 $A qa-report-x 0; secrets qa 'p"w\x'
+# production = the run index: deployed to branch main, protected, and lists the runs (not the probe branch)
+[[ "$out" == *"INDEX_URL=https://qa-report-x.pages.dev"* ]] || { echo "FAIL: no INDEX_URL"; fail=1; }
+grep -q "https://d1.qa-report-x.pages.dev/'>run-20261021-1730" "$tmp/index-deployed.html" && ! grep -q "access-check" "$tmp/index-deployed.html" ||
+  { echo "FAIL: production index does not list the run"; fail=1; }
 check 200 200 $A qa-report-x 3         # public
 check 401 401 $A qa-report-x 3         # right password refused
 check 403 200 $A qa-report-x 3         # not our middleware
