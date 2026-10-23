@@ -144,6 +144,28 @@ def execution(case, title, test):
             "actual": err[:2000], "expectations": exps}
 
 
+def repro_html(c):
+    """How to reproduce: the test case's own pre-condition / data / steps, then what the automated test did, in order
+    (its STEP: actions and EXP: checks from the last attempt)."""
+    snap = c.get("case_snapshot") or {}
+    fields = [(label, str(snap.get(k) or "").strip()) for k, label in (("pre", "Pre-condition"), ("data", "Data"), ("steps", "Steps"))]
+    case_part = "".join(f"<dt>{label}</dt><dd>{esc(v)}</dd>" for label, v in fields if v and v != "-")
+    last = ((c.get("history") or [{}])[-1].get("attempts") or [{}])[-1].get("steps") or []
+    did = []
+    for title, failed in last:
+        mark = " class=NG" if failed else ""
+        if title.startswith("STEP: "):
+            did.append(f"<li{mark}>{esc(title[6:])}{' — failed here' if failed else ''}</li>")
+        elif title.startswith("EXP: "):
+            did.append(f"<li{mark}><i>check:</i> {esc(title[5:])} {'✗' if failed else '✓'}</li>")
+    if not case_part and not did:
+        return ""
+    return ("<h4>How to reproduce</h4>" + (f"<dl class=repro>{case_part}</dl>" if case_part else "")
+            + (f"<p class=hint>What the automated test did, in order:</p><ol class=repro>{''.join(did)}</ol>" if did else "")
+            + "<p class=hint>Replay it step by step: download the trace below and open it with "
+              "<code>npx playwright show-trace</code> or trace.playwright.dev.</p>")
+
+
 def evidence_identity(evidence):
     # Output filenames and source locations are not evidence identity. Actual bytes are.
     return [{k: e.get(k) for k in ("name", "attempt", "sha256", "content_type", "missing", "local_only")} for e in evidence]
@@ -542,6 +564,8 @@ details[id][open]>summary{font-weight:600;border-bottom:1px solid var(--line);pa
 pre{white-space:pre-wrap;background:rgba(127,127,127,.08);padding:8px;border-radius:6px;overflow:auto;max-height:320px}
 video,img{max-width:100%;max-height:600px;border:1px solid var(--line);border-radius:6px}.ev{display:flex;gap:12px;flex-wrap:wrap}
 table#t td:nth-child(4){min-width:84px}img.thumb{width:80px;max-width:none;height:120px;object-fit:cover;object-position:top;display:block}.vid{font-size:11px;color:var(--mut);white-space:nowrap}
+dl.repro{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:4px 0}dl.repro dt{color:var(--mut)}
+dl.repro dd{margin:0;white-space:pre-wrap}ol.repro li{margin:2px 0}ol.repro li.NG{font-weight:600}
 input{padding:6px 8px;width:100%;max-width:320px;margin-bottom:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 .bar{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
 .chip{border:1px solid var(--line);border-radius:999px;padding:4px 12px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
@@ -625,7 +649,24 @@ def evidence_html(tc, ev, root=None):
         f"<div class=evl>{' · '.join(links)}</div>" if links else "")
 
 
-def report(run_dir, trace_path=None):
+def attach_files(run, files):
+    """Copy files (the test case Excel with this run's results, …) into report/files/ for download from the header."""
+    links = []
+    if files:
+        dest = run / "report" / "files"
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir(parents=True)
+        for f in map(Path, files):
+            if not f.is_file():
+                raise ValueError(f"--attach: no such file {f}")
+            if f.stat().st_size > MAX_BYTES:
+                raise ValueError(f"--attach: {f.name} is over the Pages per-file limit ({MAX_BYTES // 1024 // 1024} MB)")
+            shutil.copy2(f, dest / f.name)
+            links.append(f"<a href='files/{quote(f.name)}' download>{esc(f.name)} ⬇</a>")
+    return f"<p class=files><b>Files:</b> {' · '.join(links)}</p>" if links else ""
+
+
+def report(run_dir, trace_path=None, attach=()):
     run = Path(run_dir)
     res = json.loads((run / "results.json").read_text())
     if not isinstance(res, dict) or not isinstance(res.get("cases"), list) or any(not isinstance(c, dict) for c in res["cases"]):
@@ -675,7 +716,7 @@ def report(run_dir, trace_path=None):
             history = f"<h4>Execution history</h4><ol>{passes}</ol>"
         verification = c.get("verification", {}).get("verdict", "not checked") + (" (legacy packet, not revision-bound)" if c.get("verification", {}).get("unbound") else "")
         details.append(f"<details id='{esc(c['id'])}'{' open' if c['status'] in ('NG', 'Flaky') else ''}><summary><span class='s {cls}'>{esc(c['status'])}</span> "
-                       f"{esc(c['id'])} — {esc(c['title'].removeprefix(c['id']).strip())}</summary><h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
+                       f"{esc(c['id'])} — {esc(c['title'].removeprefix(c['id']).strip())}</summary>{repro_html(c)}<h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
                        + f"<p>Execution: {esc(c.get('execution_status', 'legacy'))} · Verification: {esc(verification)}</p>"
                        + (f"<h4>Reason</h4><p>{esc(c['reason'])}</p>" if c.get("reason") else "")
                        + (f"<h4>Actual</h4><pre>{esc(c['actual'])}</pre>" if c.get("actual") else "")
@@ -726,7 +767,7 @@ def report(run_dir, trace_path=None):
         readiness += f"<details><summary>Script fix notes</summary><pre>{esc(notes.read_text())}</pre></details>"
     page = f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>{esc(info['feature'] or 'QA')} report</title><style>{CSS}</style></head><body>
-<h1>{esc(info['feature'] or 'QA run')}</h1><div class=meta>{esc(meta)}</div>{readiness}<div class=tiles>{tiles}</div>{cov}
+<h1>{esc(info['feature'] or 'QA run')}</h1><div class=meta>{esc(meta)}</div>{attach_files(run, attach)}{readiness}<div class=tiles>{tiles}</div>{cov}
 <h2>Cases</h2><div class=bar><input id=q type=search autocomplete=off placeholder="Search id / case / note / expected"><span id=qn class=hint></span></div>
 <div class=chips role=group aria-label="Filter by result">{chips}</div><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div><script>{FILTER_JS}</script>{plan}<h2>Details</h2>{''.join(details)}
@@ -748,13 +789,14 @@ def main(argv=None):
     c = sub.add_parser("collect"); c.add_argument("run_dir"); c.add_argument("cases"); c.add_argument("--meta")
     c.add_argument("--only", help="comma-separated TC ids: a subset run")
     r = sub.add_parser("report"); r.add_argument("run_dir"); r.add_argument("--trace")
+    r.add_argument("--attach", nargs="*", default=[], help="files offered for download in the report header (e.g. the test case Excel)")
     v = sub.add_parser("verdicts"); v.add_argument("run_dir"); v.add_argument("verdicts", nargs="+")
     ch = sub.add_parser("chunks"); ch.add_argument("run_dir")
     a = p.parse_args(argv)
     if a.cmd == "collect":  # --only given but blank ("", " , ") is an error in collect, never a silent full run
         collect(a.run_dir, a.cases, a.meta, [x.strip() for x in a.only.split(",") if x.strip()] if a.only is not None else None)
     elif a.cmd == "report":
-        report(a.run_dir, a.trace)
+        report(a.run_dir, a.trace, a.attach)
     elif a.cmd == "chunks":
         merge_chunks(a.run_dir)
     else:

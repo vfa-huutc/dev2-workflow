@@ -271,6 +271,34 @@ def main():
     assert (lg / "results.json").read_text() == before, "report rewrote a legacy results.json"
     page = (lg / "report/index.html").read_text()
     assert "verdicts are unbound" in page and "<b>1</b>" in page.split("class='s OK'>OK</span>")[1][:12], page[:300]
+    # how to reproduce: the case's pre-condition / data / steps, then the STEP: actions and EXP: checks in run order
+    rp = d / "repro-run"; rp.mkdir()
+    rep = {"suites": [{"specs": [{"title": "TC-rep-0001 blocked customer", "tests": [{"status": "unexpected", "annotations": [], "results": [
+        res("failed", [("STEP: Seed SNR_CUSTOMER_MST_BCP: OfficeCode=123, YCustomerType=1", False),
+                       ("STEP: Open /roboad/buy/input as 123-456789", False),
+                       ("EXP: Error screen", False), ("EXP: Message FWE-210", True)], error="Expected: a / Received: b")]}]}]}]}
+    (rp / "pw-report.json").write_text(json.dumps(rep))
+    (d / "rep.json").write_text(json.dumps({"cases": [{"id": "TC-rep-0001", "small": "blocked customer",
+        "pre": "Latest REC_ID row has YCustomerType = 1", "data": "-", "steps": "- Access Process ②-1",
+        "expected": ["Error screen", "Message FWE-210"]}]}))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(rp, d / "rep.json"); run_results.report(rp)
+    page = (rp / "report/index.html").read_text()
+    sect = page[page.index("How to reproduce"):page.index("<h4>Expected</h4>", page.index("How to reproduce"))]
+    assert "Latest REC_ID row has YCustomerType = 1" in sect and "Access Process ②-1" in sect and "<dt>Data</dt>" not in sect, sect
+    order = [sect.index(t) for t in ("Seed SNR_CUSTOMER_MST_BCP", "Open /roboad/buy/input", "Error screen", "Message FWE-210")]
+    assert order == sorted(order) and "Message FWE-210 ✗" in sect, sect
+    # --attach: the test case Excel is offered for download from the report header
+    xl = d / "Testcase_rep.xlsx"; xl.write_bytes(b"PK fake xlsx")
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.report(rp, None, [xl])
+    page = (rp / "report/index.html").read_text()
+    assert (rp / "report/files/Testcase_rep.xlsx").read_bytes() == b"PK fake xlsx"
+    assert "href='files/Testcase_rep.xlsx' download" in page and page.index("Testcase_rep.xlsx") < page.index("<h2>Cases</h2>")
+    try:
+        run_results.report(rp, None, [d / "missing.xlsx"]); raise AssertionError("missing attachment accepted")
+    except ValueError as e:
+        assert "no such file" in str(e)
     print("ok")
 
 

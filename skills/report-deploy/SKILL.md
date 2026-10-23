@@ -21,11 +21,14 @@ applied) → its OKs are unverified: `status.py run … deployed` refuses it; ap
    - reviewed, and the dev already said "publish" in this conversation (test-run step 8) → go on;
    - otherwise serve the preview (test-run step 8) and ask **"Reviewed — publish now?"**; yes →
      `uv run PLUGIN/scripts/status.py run <run> reviewed` and go on; anything else → stop.
-1. Rebuild the report (results may have changed since the preview): `uv run PLUGIN/scripts/run_results.py report <run> --trace qa/<feature>/trace.json`
-2. Results → Excel (round from `<run>/meta.json`):
+1. Results → Excel (round from `<run>/meta.json`):
    `uv run PLUGIN/scripts/tc_xlsx.py results <run>/results.json qa/<feature>/Testcase_<feature>.xlsx --sheet <cases.json sheet> --round <n>`
    (+ `--layout <config.testcase_layout>` when set)
    Report `skipped_human` (cells a human already filled — left untouched) and `missing_id`.
+2. Rebuild the report with that Excel attached, so reviewers download the test cases with this run's results from the
+   report itself (results may also have changed since the preview):
+   `uv run PLUGIN/scripts/run_results.py report <run> --trace qa/<feature>/trace.json --attach qa/<feature>/Testcase_<feature>.xlsx`
+   Attach the workbook only — never its `.dev2-meta.json` sidecar or other workspace files.
 3. Deploy (the dev running this has Cloudflare rights; wrangler must be logged in to the VFA org):
    `PLUGIN/scripts/deploy.sh <run>/report <config.cloudflare.pages_project> <config.cloudflare.account_id> <feature>-<run dir name>`
    **One Pages project per client project** — always `config.cloudflare.pages_project` (never a name made from the

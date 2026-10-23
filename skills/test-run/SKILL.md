@@ -95,6 +95,12 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
   (finalize after every `cases.json` change, then generate from finalized input). One `test()` per non-obsolete case; title = `tc('<nnnn>').title` and each
   expectation line = `tc('<nnnn>').expected[i]` — never type ids or Expected text by hand (the collector marks any test
   whose title differs from its case as `Not test`).
+- Every **action** wrapped in `step('<what a tester would do, with the concrete values>', async () => { … })`
+  (helpers/expect.ts): seeding (table + key values), clock set, URL opened (as which customer / device), clicks, inputs,
+  uploads, batch runs. The report turns these into "How to reproduce" next to the case's own Pre-condition / Data /
+  Steps, so a reviewer can redo the case by hand. No secrets in the text.
+  Shared setup goes in a helper called at the top of each test, not in `beforeEach`: Playwright's JSON report leaves
+  hook steps out, so setup done there would be missing from "How to reproduce".
 - Every `expected` line wrapped in `expectation('<exact line>', async () => { …assertions… })` (helpers/expect.ts).
   Inside it, after the assertions of a visible result, `shot(page, '<what>', <locator>)` the element that shows it (the
   asserted rows, message, column) so the verifier can confirm it — a final page screenshot alone often does not show
