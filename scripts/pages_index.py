@@ -1,9 +1,10 @@
 # /// script
 # requires-python = ">=3.10"
 # ///
-"""Production page of a project's report site: every deployed run, newest first, grouped by feature.
+"""runs.html of a project's report site: every deployed run, newest first, grouped by feature. Production serves the
+latest deployed report with this page next to it (linked from its header as "All reports").
 
-  uv run pages_index.py <deployments.json> <out_dir> <pages_project>
+  uv run pages_index.py <deployments.json> <out_dir> <pages_project>     -> <out_dir>/runs.html
 
 deployments.json = `wrangler pages deployment list --project-name P --environment preview --json` (newest first).
 Each run is a preview branch <feature>-run-YYYYMMDD-HHMM[SS]; the newest deployment of a branch is linked by its own
@@ -53,8 +54,8 @@ li{{padding:6px 0;border-bottom:1px solid var(--line)}}li span{{color:var(--mut)
 def main(src, out_dir, project):
     items = runs(json.loads(Path(src).read_text()))
     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
-    (out / "index.html").write_text(page(items, project), encoding="utf-8")
-    print(f"index: {len(items)} runs -> {(out / 'index.html').resolve()}")
+    (out / "runs.html").write_text(page(items, project), encoding="utf-8")
+    print(f"runs: {len(items)} -> {(out / 'runs.html').resolve()}")
 
 
 if __name__ == "__main__":

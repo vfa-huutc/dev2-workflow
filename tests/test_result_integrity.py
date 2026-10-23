@@ -245,7 +245,7 @@ class ResultIntegrityTests(unittest.TestCase):
         page = self.page()
         self.assertIn("Execution history", page)
         self.assertIn("Mock locator fix", page)
-        self.assertIn("if(d)d.hidden=!show", page)  # the filter hides a case's details with its row
+        self.assertIn("d.hidden=!show||!x.r.classList.contains('open')", page)  # the filter hides a case's detail row with its row
 
     def test_dangling_trace_is_not_coverage(self):
         self.write_report(); self.collect()

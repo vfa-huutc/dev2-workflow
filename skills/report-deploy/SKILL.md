@@ -41,8 +41,9 @@ applied) → its OKs are unverified: `status.py run … deployed` refuses it; ap
    - exit 2 → wrong account: tell the dev to `npx wrangler login` with their @vitalify.asia account. Stop.
    - exit 3 → the URL loads without the password (or not with it): **do not share it**; point the dev to README
      "Report password (Basic Auth)". Stop.
-4. Print: counts per status, the `REPORT_URL` (this run) and `INDEX_URL` (`https://<pages_project>.pages.dev`: the
-   project's production page, rebuilt on every deploy, listing every deployed run per feature, newest first), and the **Outputs** block (local `report/index.html`, Excel with results,
+4. Print: counts per status, the `REPORT_URL` (this run, permanent) and `PRODUCTION_URL` (`https://<pages_project>.pages.dev`:
+   replaced on every deploy by the report just published, with `runs.html` — every deployed run per feature, newest
+   first — linked from its header as "All reports"), and the **Outputs** block (local `report/index.html`, Excel with results,
    `fix-plan.md`), and the fix plan rows (NG / Pending / Not test with cause and next action). NG / Pending do not block
    a deploy; the next re-run pass starts from the fix plan (test-run "Re-run pass").
 5. `uv run PLUGIN/scripts/status.py run <run> deployed <REPORT_URL>` — records it in `<run>/state.json` and sets the

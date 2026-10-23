@@ -11,7 +11,7 @@ case "$*" in
   *"secret put"*) echo "$*=$(cat)" >> "$FAKE_LOG";;
   *"deployment list"*) echo '[{"Branch":"feat-run-20261021-1730","Deployment":"https://d1.qa-report-x.pages.dev"},{"Branch":"access-check","Deployment":"https://p.qa-report-x.pages.dev"}]';;
   *"pages deploy"*) [[ -f functions/_middleware.js ]] || exit 1
-    [[ "$*" == *"--branch main"* ]] && cp "$3/index.html" "$(dirname "$0")/index-deployed.html"
+    [[ "$*" == *"--branch main"* ]] && rm -rf "$(dirname "$0")/prod" && cp -R "$3" "$(dirname "$0")/prod"
     echo "Deployment complete! https://abc.qa-report-x.pages.dev";;
 esac
 W
@@ -23,7 +23,7 @@ else
   echo -n "$FAKE_ANON"
 fi
 C
-chmod +x "$tmp/wrangler" "$tmp/curl"; mkdir "$tmp/rep"; echo x > "$tmp/rep/index.html"
+chmod +x "$tmp/wrangler" "$tmp/curl"; mkdir "$tmp/rep"; echo '<h1>r</h1><div class=meta>m</div>' > "$tmp/rep/index.html"; echo css > "$tmp/rep/report.css"
 export FAKE_LOG="$tmp/log" FAKE_WANT='user = "qa:p\"w\\x"' PATH="$tmp:$PATH" HOME="$tmp/home"
 sed "s|WRANGLER=(npx --yes wrangler@4.147.0)|WRANGLER=($tmp/wrangler)|; s|sleep 5|:|" "$here/scripts/deploy.sh" > "$tmp/d.sh"
 ln -s "$here/scripts/pages" "$tmp/pages"; ln -s "$here/scripts/pages_index.py" "$tmp/pages_index.py"; trap 'rm -rf "$tmp"' EXIT
@@ -44,10 +44,12 @@ secrets() {  # secrets <user> <password> — both set for production and preview
 }
 A=68ade6e915535e84a24015c51b90317b
 check 401 200 $A qa-report-x 0; secrets qa 'p"w\x'
-# production = the run index: deployed to branch main, protected, and lists the runs (not the probe branch)
-[[ "$out" == *"INDEX_URL=https://qa-report-x.pages.dev"* ]] || { echo "FAIL: no INDEX_URL"; fail=1; }
-grep -q "https://d1.qa-report-x.pages.dev/'>run-20261021-1730" "$tmp/index-deployed.html" && ! grep -q "access-check" "$tmp/index-deployed.html" ||
-  { echo "FAIL: production index does not list the run"; fail=1; }
+# production = this report (branch main, protected) + runs.html listing the runs (not the probe branch), linked from it
+[[ "$out" == *"PRODUCTION_URL=https://qa-report-x.pages.dev"* ]] || { echo "FAIL: no PRODUCTION_URL"; fail=1; }
+cmp -s "$tmp/rep/report.css" "$tmp/prod/report.css" || { echo "FAIL: production is not the deployed report"; fail=1; }
+grep -q 'href="runs.html">All reports' "$tmp/prod/index.html" || { echo "FAIL: report does not link runs.html"; fail=1; }
+grep -q "https://d1.qa-report-x.pages.dev/'>run-20261021-1730" "$tmp/prod/runs.html" && ! grep -q "access-check" "$tmp/prod/runs.html" ||
+  { echo "FAIL: runs.html does not list the run"; fail=1; }
 check 200 200 $A qa-report-x 3         # public
 check 401 401 $A qa-report-x 3         # right password refused
 check 403 200 $A qa-report-x 3         # not our middleware

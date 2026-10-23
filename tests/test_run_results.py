@@ -93,7 +93,9 @@ def main():
     page = (run / "report/index.html").read_text()
     assert "TC-buy-0004" in page and "evidence/TC-buy-0001/screenshot.png" in page
     assert "<img class=thumb loading=lazy src='evidence/TC-buy-0001/screenshot.png'" in page  # screen visible in the table
-    assert "<details id='TC-buy-0003' open>" in page                                        # NG opens by default
+    # a case's detail is a collapsed row right under its own row (no separate Details section)
+    row = page.index("<tr class=crow data-case='TC-buy-0003'"); det = page.index("<div class=cd id='TC-buy-0003'>")
+    assert row < det and "<tr class=drow hidden>" in page[row:det] and "<h2>Details</h2>" not in page
     (run / "fix-plan.md").write_text("| TC-buy-0003 | NG | test script | wait for the toast | QA |\n")
     with contextlib.redirect_stdout(io.StringIO()):
         run_results.report(run)
@@ -115,9 +117,9 @@ def main():
     page = (run3 / "report/index.html").read_text()
     assert "<button type=button class=chip data-s='NG'><span class='s NG'>NG</span> <b>1</b></button>" in page
     assert "<button type=button class=chip data-s='Flaky' disabled>" in page and "All <b>2</b>" in page
-    assert _re.search(r"<tr data-case='TC-buy-0007' data-s='Not test' data-q='[^']*Toast &#x27;Saved&#x27; 保存しました'>", page)
-    assert _re.search(r"<tr data-case='TC-buy-0003' data-s='NG' data-q='[^']* tail[^']*'>", page) and " tail</td>" not in page  # table shows it shortened
-    assert page.index("const apply") < page.index("<h2>Details</h2>") and "retries 0" in page[:page.index("<h2>Cases")]
+    assert _re.search(r"<tr class=crow data-case='TC-buy-0007' data-s='Not test' data-q='[^']*Toast &#x27;Saved&#x27; 保存しました'>", page)
+    assert _re.search(r"<tr class=crow data-case='TC-buy-0003' data-s='NG' data-q='[^']* tail[^']*'>", page) and " tail</td>" not in page  # table shows it shortened
+    assert "<h2>Details</h2>" not in page and "retries 0" in page[:page.index("<h2>Cases")]
     # pass 1 run in chunks is merged into one pw-report.json for collect; a case in two chunks, or a pass 1 that was not
     # made from chunks, is refused
     run4 = d / "run-4"; (run4 / "chunks").mkdir(parents=True)

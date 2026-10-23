@@ -559,8 +559,10 @@ h1{font-size:20px;margin:0 0 4px}.meta{color:var(--mut);margin-bottom:16px}
 .tile b{display:block;font-size:22px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
 .s{font-weight:600}.OK{color:var(--ok)}.NG{color:var(--ng)}.Flaky{color:var(--fl)}.Not.test,.Nottest{color:var(--nt)}.Pending{color:var(--pd)}
 details{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:8px 12px}summary{cursor:pointer}
-details[id]{border:2px solid transparent;padding:7px 11px;scroll-margin-top:12px}details[id].focus{border-color:var(--link);box-shadow:0 0 0 3px color-mix(in srgb,var(--link) 25%,transparent)}
-details[id][open]>summary{font-weight:600;border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:6px}
+tr.crow{cursor:pointer}tr.crow:hover td,tr.crow.open td{background:color-mix(in srgb,var(--link) 7%,var(--bg))}tr.crow.open td{border-bottom:0}
+table#t tr.drow>td{white-space:normal;font:inherit;padding:0 4px 14px}
+.cd{border:2px solid var(--line);border-radius:8px;padding:8px 12px;scroll-margin-top:12px}.cd.focus{border-color:var(--link);box-shadow:0 0 0 3px color-mix(in srgb,var(--link) 25%,transparent)}
+.cd h4:first-child{margin-top:4px}
 pre{white-space:pre-wrap;background:rgba(127,127,127,.08);padding:8px;border-radius:6px;overflow:auto;max-height:320px}
 video,img{max-width:100%;max-height:600px;border:1px solid var(--line);border-radius:6px}.ev{display:flex;gap:12px;flex-wrap:wrap}
 table#t td:nth-child(4){min-width:84px}img.thumb{width:80px;max-width:none;height:120px;object-fit:cover;object-position:top;display:block}.vid{font-size:11px;color:var(--mut);white-space:nowrap}
@@ -578,10 +580,10 @@ input{padding:6px 8px;width:100%;max-width:320px;margin-bottom:8px;border:1px so
 FILTER_JS = """
 const q=document.getElementById('q'),qn=document.getElementById('qn'),chips=[...document.querySelectorAll('.chip')],picked=new Set();
 const norm=s=>s.normalize('NFKC').toLowerCase().replace(/\\s+/g,' ');
-const rows=[...document.getElementById('t').tBodies[0].rows].map(r=>({r,id:r.dataset.case,s:r.dataset.s,text:norm(r.dataset.q||r.textContent)}));
+const rows=[...document.getElementById('t').tBodies[0].rows].filter(r=>r.classList.contains('crow')).map(r=>({r,id:r.dataset.case,s:r.dataset.s,text:norm(r.dataset.q||r.textContent)}));
 const apply=()=>{const words=norm(q.value).split(' ').filter(Boolean);let n=0;
 for(const x of rows){const show=(!picked.size||picked.has(x.s))&&words.every(w=>x.text.includes(w));x.r.hidden=!show;n+=show;
-const d=document.getElementById(x.id);if(d)d.hidden=!show}
+const d=x.r.nextElementSibling;if(d&&d.classList.contains('drow'))d.hidden=!show||!x.r.classList.contains('open')}
 for(const c of chips)c.setAttribute('aria-pressed',c.dataset.s?picked.has(c.dataset.s):!picked.size);
 qn.textContent=picked.size||words.length?(n?`${n} of ${rows.length} cases`:'No case matches'):'';
 try{const u=new URL(location.href);picked.size?u.searchParams.set('status',[...picked].join(',')):u.searchParams.delete('status');
@@ -691,7 +693,7 @@ def report(run_dir, trace_path=None, attach=()):
     chips = f"<button type=button class=chip data-s=''>All <b>{len(cases)}</b></button>" + "".join(
         f"<button type=button class=chip data-s='{k}'{'' if v else ' disabled'}><span class='s {k.replace(' ', '')}'>{k}</span> <b>{v}</b></button>"
         for k, v in counts.items())
-    rows, details = [], []
+    rows = []
     for c in cases:
         cls = c["status"].replace(" ", "")
         # final-screen thumbnail in the table, so UI evidence is visible without opening each case
@@ -703,7 +705,7 @@ def report(run_dir, trace_path=None, attach=()):
         # search the full note, the error and every Expected line, not only the shortened text the table shows
         find = " ".join(x for x in (c["id"], c["title"], c["status"], c.get("note"), c.get("reason"), c.get("actual"),
                                     *(e["text"] for e in c["expectations"])) if x)
-        rows.append(f"<tr data-case='{esc(c['id'])}' data-s='{esc(c['status'])}' data-q='{esc(find)}'><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
+        rows.append(f"<tr class=crow data-case='{esc(c['id'])}' data-s='{esc(c['status'])}' data-q='{esc(find)}'><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
                     f"<td class='s {cls}'>{esc(c['status'])}</td><td>{thumb}</td><td title='{esc(c.get('note'))}'>{esc(short(c.get('note')))}</td></tr>")
         exps = "".join(f"<li class='{'OK' if e['status'] == 'pass' else 'NG' if e['status'] == 'fail' else 'Nottest'}'>"
                        f"{esc(e['status'])}: {esc(e['text'])}</li>" for e in c["expectations"])
@@ -715,12 +717,12 @@ def report(run_dir, trace_path=None, attach=()):
                              for hi, h in enumerate(c["history"]))
             history = f"<h4>Execution history</h4><ol>{passes}</ol>"
         verification = c.get("verification", {}).get("verdict", "not checked") + (" (legacy packet, not revision-bound)" if c.get("verification", {}).get("unbound") else "")
-        details.append(f"<details id='{esc(c['id'])}'{' open' if c['status'] in ('NG', 'Flaky') else ''}><summary><span class='s {cls}'>{esc(c['status'])}</span> "
-                       f"{esc(c['id'])} — {esc(c['title'].removeprefix(c['id']).strip())}</summary>{repro_html(c)}<h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
+        # the case's detail is a collapsed row right under it: click the row (or open #<id>) to expand it in place
+        rows.append(f"<tr class=drow hidden><td colspan=5><div class=cd id='{esc(c['id'])}'>{repro_html(c)}<h4>Expected</h4><ul>{exps or '<li>-</li>'}</ul>"
                        + f"<p>Execution: {esc(c.get('execution_status', 'legacy'))} · Verification: {esc(verification)}</p>"
                        + (f"<h4>Reason</h4><p>{esc(c['reason'])}</p>" if c.get("reason") else "")
                        + (f"<h4>Actual</h4><pre>{esc(c['actual'])}</pre>" if c.get("actual") else "")
-                       + history + f"<h4>Evidence</h4>{evidence_html(c['id'], c['evidence'], run / 'report')}</details>")
+                       + history + f"<h4>Evidence</h4>{evidence_html(c['id'], c['evidence'], run / 'report')}</div></td></tr>")
     cov = ""
     if trace_path and Path(trace_path).exists():
         items = json.loads(Path(trace_path).read_text())["items"]
@@ -770,12 +772,16 @@ def report(run_dir, trace_path=None, attach=()):
 <h1>{esc(info['feature'] or 'QA run')}</h1><div class=meta>{esc(meta)}</div>{attach_files(run, attach)}{readiness}<div class=tiles>{tiles}</div>{cov}
 <h2>Cases</h2><div class=bar><input id=q type=search autocomplete=off placeholder="Search id / case / note / expected"><span id=qn class=hint></span></div>
 <div class=chips role=group aria-label="Filter by result">{chips}</div><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
-<tbody>{''.join(rows)}</tbody></table></div><script>{FILTER_JS}</script>{plan}<h2>Details</h2>{''.join(details)}
-<script>// only the case in focus (clicked id / summary, or the URL hash) gets the border
-const focusCase=d=>{{for(const x of document.querySelectorAll('details[id].focus'))x.classList.remove('focus');d&&d.classList.add('focus')}};
-const openHash=()=>{{const d=document.getElementById(decodeURIComponent(location.hash.slice(1)));if(d&&d.tagName==='DETAILS'){{reveal(d);d.open=true;focusCase(d);requestAnimationFrame(()=>d.scrollIntoView({{block:'start'}}))}}}};
+<tbody>{''.join(rows)}</tbody></table></div><script>{FILTER_JS}</script>{plan}
+<script>// a case expands in place under its row; only the case in focus (clicked, or the URL hash) gets the border
+const show=(tr,on)=>{{tr.classList.toggle('open',on);tr.nextElementSibling.hidden=!on||tr.hidden}};
+const focusCase=d=>{{for(const x of document.querySelectorAll('.cd.focus'))x.classList.remove('focus');d&&d.classList.add('focus')}};
+const openCase=(id,scroll)=>{{const d=document.getElementById(id);if(!d||!d.classList.contains('cd'))return;reveal(d);
+const tr=d.closest('tr').previousElementSibling;show(tr,true);focusCase(d);if(scroll)requestAnimationFrame(()=>tr.scrollIntoView({{block:'start'}}))}};
+const openHash=()=>{{if(location.hash)openCase(decodeURIComponent(location.hash.slice(1)),true)}};
 document.addEventListener('click',e=>{{const a=e.target.closest('a[href^="#"]');if(a){{e.preventDefault();history.pushState(null,'',a.getAttribute('href'));return openHash()}}
-const d=e.target.closest('details[id]');if(d)focusCase(d)}});
+const tr=e.target.closest('tr.crow');if(tr&&!e.target.closest('a,video,button')){{const on=!tr.classList.contains('open');show(tr,on);
+if(on)focusCase(tr.nextElementSibling.querySelector('.cd'))}}}});
 addEventListener('popstate',openHash);openHash()</script>
 </body></html>"""
     (run / "report").mkdir(exist_ok=True)
