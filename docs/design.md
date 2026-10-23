@@ -167,7 +167,7 @@ Each case has a **stable id** `TC-<feature>-<nnnn>` in a hidden column; re-gener
 
 ## 10. Report & deploy
 
-- Static HTML: Pass/Fail/NT/Flaky totals per feature; spec coverage from `trace.json`; drill-down per case: steps, expected, actual, evidence (inline video, images, JSON, DB diff). Records the DB dump date and the FE/BE commits tested.
+- Static HTML: Pass/Fail/NT/Flaky totals per feature; spec coverage from `trace.json`; status filter chips and a search over id / case / note / Expected (both filter the table and the details; the URL keeps the filter); drill-down per case: steps, expected, actual, evidence (inline video, images, JSON, DB diff). Records the DB dump date and the FE/BE commits tested.
 - Write results back into the test case Excel (1ST or 2ND TEST block, chosen at run time).
 - **Who deploys**: the developer running the workflow. Devs already have Cloudflare permissions.
 - **How**: `wrangler pages deploy` (or Cloudflare CLI) **under the VFA org account only**. Before deploying, the agent runs `wrangler whoami` and checks the active account matches the VFA `account_id` from config; on mismatch it stops and tells the dev to switch account — never deploys to a personal account. Each run gets its own preview URL.

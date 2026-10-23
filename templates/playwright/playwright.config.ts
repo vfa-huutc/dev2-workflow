@@ -26,6 +26,9 @@ const runDir = process.env.RUN_DIR ?? join(ws ?? here, 'run-local');
 // PW_PASS=-pass2 for a re-run pass of some tests: its own report + outputs, so the first pass's evidence is kept
 // (run_results.py collect merges pw-report.json + pw-report-pass<n>.json in pass order; other names are refused).
 const pass = process.env.PW_PASS ?? '';
+// PW_MEDIA=failures (a test-run speed option the dev picks): video + trace only for failing tests. Screenshots,
+// shot() and DB snapshots, which the verifier reads, are always kept.
+const media: 'on' | 'retain-on-failure' = process.env.PW_MEDIA === 'failures' ? 'retain-on-failure' : 'on';
 
 export default defineConfig({
   testDir: process.env.SPEC_DIR ?? 'specs',
@@ -44,8 +47,8 @@ export default defineConfig({
     hasTouch: mobile,
     locale: b.locale,
     timezoneId: b.timezone,
-    video: 'on',
-    trace: 'on',
+    video: media,
+    trace: media,
     screenshot: { mode: 'on', fullPage: true }, // long lists / wide tables must be visible to the verifier
   },
 });

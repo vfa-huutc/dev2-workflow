@@ -61,7 +61,7 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 | `/dev2-workflow:qa-questions` | Q&A Excel for client/PM in the client's language(s); re-run to read answers |
 | `/dev2-workflow:testcase-gen` | test cases in the team Excel format (stable `TC-` ids) |
 | `/dev2-workflow:testcase-audit` | independent audit vs the original spec + checklist |
-| `/dev2-workflow:test-run` | fresh local DB (dev dump or migrate) → Playwright UI/API/batch (video, trace, DB, logs) → verifier |
+| `/dev2-workflow:test-run` | time estimate + optional speed-ups → fresh local DB (dev dump or migrate) → Playwright UI/API/batch (video, trace, DB, logs) → verifier |
 | `/dev2-workflow:report-deploy` | HTML report → Excel results → Cloudflare Pages (VFA, behind Basic Auth) |
 | `/dev2-workflow:spec-diff` | new spec version → changed items, impacted cases, new questions |
 | `/dev2-workflow:spec-to-code` | spec change → plan (`--plan`: approve it first; any open question always stops to ask) → app code on your branch → independent spec review → unit tests + the affected test cases → PR description (uncommitted) |
@@ -131,16 +131,16 @@ skills/<step>/        one SKILL.md per command (generic — no project knowledge
 profiles/<name>/      reusable client patterns: profile.md, helpers/, env.example, common-cases.md, config
 agents/               testcase-auditor, expectation-verifier, code-spec-reviewer, golden-matcher (independent reviewers)
 scripts/              workflow_cli.py · workflow.py · contracts.py · result_state.py · task_lifecycle.py (engine) · detect.py · spec_xlsx.py ·
-                      spec_diff.py · qa_xlsx.py · tc_xlsx.py · cases_ts.py · run_results.py · status.py · golden_compare.py ·
-                      restore_{mssql,mysql,postgres}.sh · deploy.sh
+                      spec_diff.py · qa_xlsx.py · tc_xlsx.py · cases_ts.py · run_results.py · estimate.py · status.py · golden_compare.py ·
+                      restore_{mssql,mysql,postgres}.sh · deploy.sh · pw_lock.sh
 templates/            Testcase_template.xlsx (VFA layout) · playwright/ (generic core) · db/{mssql,mysql,postgres}/ · stack/ (make_env.py, start-app.sh …) · project/
-tests/                test_<script>.py per script plus engine journeys (workflow, lifecycle, results, integrity) and test_deploy.sh
+tests/                test_<script>.py per script plus engine journeys (workflow, lifecycle, results, integrity), test_deploy.sh and test_pw_lock.sh
 ```
 
 ## Develop
 
 ```bash
-for t in tests/test_*.py; do python3 -B "$t"; done; bash tests/test_deploy.sh; node tests/test_report_auth.mjs
+for t in tests/test_*.py; do python3 -B "$t"; done; bash tests/test_deploy.sh; bash tests/test_pw_lock.sh; node tests/test_report_auth.mjs
 ```
 
 Plugin regression eval (after changing any skill prompt): `/dev2-workflow:golden-check run` in a project with a frozen golden

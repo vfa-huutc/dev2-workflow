@@ -6,6 +6,7 @@
   uv run run_results.py collect <run_dir> <cases.json> [--meta meta.json] [--only TC-a-0001,TC-a-0002]
   uv run run_results.py report  <run_dir> [--trace trace.json]
   uv run run_results.py verdicts <run_dir> <verdicts.json> [<verdicts-2.json> …]   # expectation-verifier output(s)
+  uv run run_results.py chunks  <run_dir>   # pass 1 run in chunks: chunks/pw-report-c<n>.json -> pw-report.json
 
 collect reads <run_dir>/pw-report.json (pass 1) and pw-report-pass<n>.json (PW_PASS=-pass<n>) in pass order — any other
 pw-report*.json name is refused — keeps execution history and writes results.json plus evidence. Successful executions start Pending;
@@ -17,6 +18,8 @@ out of results.json instead of becoming Not test, and the report's coverage cove
 verdicts applies every packet given (split verifiers judge disjoint batches; two packets judging one case differently are
 refused). Every packet must name this run's current run_revision: after a re-run pass only the re-run cases lost their
 verification, so the pass's own packet covers just those.
+chunks merges the reports of a pass 1 that ran as several Playwright commands (test-run "Overlap") into pw-report.json
+before collect; a case in two chunks is refused, and a pw-report.json not made from chunks is never overwritten.
 meta.json (optional): {"feature", "round", "dump_date", "commits": {"FE": "...", "BE": "..."}} kept under run_metadata
 (and aliased at the top level for older readers); it can never set a result key such as only or verifier.
 """
@@ -30,6 +33,7 @@ STATUS = {"expected": "OK", "unexpected": "NG", "flaky": "Flaky", "skipped": "No
 SUCCESS = ("OK", "Flaky")
 MAX_BYTES = 25 * 1024 * 1024  # Cloudflare Pages per-file limit
 PASS_NAME = re.compile(r"^pw-report(?:-pass(\d+))?\.json$")  # pass 1 = pw-report.json, re-runs = PW_PASS=-pass<n>
+CHUNK_NAME = re.compile(r"^pw-report-c(\d+)\.json$")  # in <run>/chunks/, outside collect's pw-report*.json glob
 RESERVED = ("schema_version", "run_id", "run_revision", "run_metadata", "cases", "quarantined", "readiness", "only", "verifier", "integrity_error")
 
 
@@ -398,6 +402,36 @@ def collect(run_dir, cases_path, meta_path=None, only=None):
     print(f"evidence: {ev_root.resolve()}/<TC id>/")
 
 
+def merge_chunks(run_dir):
+    run = safe_path(run_dir)
+    parts = sorted((int(m[1]), f) for f in (run / "chunks").glob("pw-report-c*.json") if (m := CHUNK_NAME.match(f.name)))
+    if not parts:
+        raise ValueError(f"no chunks/pw-report-c<n>.json in {run}")
+    out = run / "pw-report.json"
+    if out.exists() and "dev2_chunks" not in json.loads(out.read_text()):
+        raise ValueError("pw-report.json was not merged from chunks; pass 1 is never overwritten")
+    merged, seen = None, {}
+    for _, f in parts:
+        r = json.loads(f.read_text())
+        for title, _t in tests(r):
+            if (m := TC_ID.match(title)) and m[1] in seen:
+                raise ValueError(f"{m[1]} ran in {seen[m[1]]} and {f.name}: each case runs in exactly one chunk")
+            if m:
+                seen[m[1]] = f.name
+        st = r.get("stats", {})
+        if merged is None:
+            merged = {**r, "suites": [], "errors": [], "stats": {**st, **dict.fromkeys(("expected", "unexpected", "flaky", "skipped", "duration"), 0)}}
+        merged["suites"] += r.get("suites", [])
+        merged["errors"] += r.get("errors", [])
+        for k in ("expected", "unexpected", "flaky", "skipped", "duration"):  # duration: time Playwright ran, gaps between chunks left out
+            merged["stats"][k] += st.get(k, 0)
+        if st.get("startTime"):
+            merged["stats"]["startTime"] = min(merged["stats"].get("startTime") or st["startTime"], st["startTime"])
+    merged["dev2_chunks"] = [f.name for _, f in parts]
+    atomic_write_json(out, merged)
+    print(f"{len(parts)} chunks, {len(seen)} cases -> {out.resolve()}")
+
+
 def verdicts(run_dir, verdicts_paths):
     """Apply schema-v2 verdict packets only to the exact run, case, execution and evidence reviewed.
 
@@ -494,7 +528,7 @@ CSS = """
 :root{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#e5e5ea;--ok:#1a7f37;--ng:#cf222e;--fl:#9a6700;--nt:#6e6e73;--pd:#8250df;--link:#0969da}
 @media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--mut:#9a9a9f;--line:#2c2c2e;--link:#6cb6ff;--ok:#3fb950;--ng:#ff7b72;--fl:#d29922;--pd:#bc8cff}}
 a{color:var(--link)}body{overflow-wrap:anywhere}table#t td:first-child{white-space:nowrap;font:12px ui-monospace,Menlo,monospace}
-table#t td:nth-child(3){white-space:nowrap}table#t td:nth-child(2){min-width:240px;width:45%}.tcw{overflow-x:auto}details pre{overflow-wrap:anywhere}.hint{color:var(--mut);font-size:12px;font-weight:400}
+table#t :is(td,th):nth-child(3){white-space:nowrap}table#t td:nth-child(2){min-width:240px;width:45%}.tcw{overflow-x:auto}details pre{overflow-wrap:anywhere}.hint{color:var(--mut);font-size:12px;font-weight:400}
 details.evd{margin:6px 0;padding:6px 10px}details.evd pre{max-height:420px}.evl{margin-top:8px}
 .tw{overflow:auto;max-height:420px}table.db{font:12px/1.4 ui-monospace,Menlo,monospace}table.db th{position:sticky;top:0;background:var(--bg)}
 body{background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,"Hiragino Sans",sans-serif;margin:0 auto;max-width:1100px;padding:16px}
@@ -509,6 +543,31 @@ pre{white-space:pre-wrap;background:rgba(127,127,127,.08);padding:8px;border-rad
 video,img{max-width:100%;max-height:600px;border:1px solid var(--line);border-radius:6px}.ev{display:flex;gap:12px;flex-wrap:wrap}
 table#t td:nth-child(4){min-width:84px}img.thumb{width:80px;max-width:none;height:120px;object-fit:cover;object-position:top;display:block}.vid{font-size:11px;color:var(--mut);white-space:nowrap}
 input{padding:6px 8px;width:100%;max-width:320px;margin-bottom:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+.bar{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.chip{border:1px solid var(--line);border-radius:999px;padding:4px 12px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
+.chip[aria-pressed=true]{border-color:var(--link);background:color-mix(in srgb,var(--link) 14%,var(--bg))}.chip:disabled{opacity:.45;cursor:default}
+"""
+
+# Status chips (several = any of them) and search (every word, anywhere in id / case / note / reason / error / Expected) filter
+# the table and the details together; the URL keeps the filter so a filtered link can be shared.
+# Runs right after the table, so it works while the (large) details section is still loading.
+FILTER_JS = """
+const q=document.getElementById('q'),qn=document.getElementById('qn'),chips=[...document.querySelectorAll('.chip')],picked=new Set();
+const norm=s=>s.normalize('NFKC').toLowerCase().replace(/\\s+/g,' ');
+const rows=[...document.getElementById('t').tBodies[0].rows].map(r=>({r,id:r.dataset.case,s:r.dataset.s,text:norm(r.dataset.q||r.textContent)}));
+const apply=()=>{const words=norm(q.value).split(' ').filter(Boolean);let n=0;
+for(const x of rows){const show=(!picked.size||picked.has(x.s))&&words.every(w=>x.text.includes(w));x.r.hidden=!show;n+=show;
+const d=document.getElementById(x.id);if(d)d.hidden=!show}
+for(const c of chips)c.setAttribute('aria-pressed',c.dataset.s?picked.has(c.dataset.s):!picked.size);
+qn.textContent=picked.size||words.length?(n?`${n} of ${rows.length} cases`:'No case matches'):'';
+try{const u=new URL(location.href);picked.size?u.searchParams.set('status',[...picked].join(',')):u.searchParams.delete('status');
+q.value.trim()?u.searchParams.set('q',q.value.trim()):u.searchParams.delete('q');history.replaceState(history.state,'',u)}catch(e){}};
+const p=new URLSearchParams(location.search);for(const s of(p.get('status')||'').split(',').filter(Boolean))picked.add(s);if(p.has('q'))q.value=p.get('q');
+for(const c of chips)c.onclick=()=>{const s=c.dataset.s;if(!s)picked.clear();else if(picked.has(s))picked.delete(s);else picked.add(s);apply()};
+q.addEventListener('input',apply);apply();document.addEventListener('DOMContentLoaded',apply);
+// a case opened by its link or the URL hash is always shown, even when the filter hides it (checked on its row: the
+// details may not be parsed yet)
+const reveal=d=>{if(rows.some(x=>x.id===d.id&&x.r.hidden)){picked.clear();q.value='';apply()}};
 """
 
 
@@ -588,6 +647,9 @@ def report(run_dir, trace_path=None):
     cases = res["cases"]
     counts = {k: sum(c["status"] == k for c in cases) for k in ("OK", "NG", "Flaky", "Pending", "Not test")}
     tiles = "".join(f"<div class=tile><span class='s {k.replace(' ', '')}'>{k}</span><b>{v}</b></div>" for k, v in counts.items())
+    chips = f"<button type=button class=chip data-s=''>All <b>{len(cases)}</b></button>" + "".join(
+        f"<button type=button class=chip data-s='{k}'{'' if v else ' disabled'}><span class='s {k.replace(' ', '')}'>{k}</span> <b>{v}</b></button>"
+        for k, v in counts.items())
     rows, details = [], []
     for c in cases:
         cls = c["status"].replace(" ", "")
@@ -597,7 +659,10 @@ def report(run_dir, trace_path=None):
         shot = next((f for f in reversed(pngs) if f.startswith("screenshot")), pngs[-1] if pngs else None)  # final screen first
         thumb = (f"<a href='#{esc(c['id'])}'><img class=thumb loading=lazy src='evidence/{quote(c['id'])}/{quote(shot)}' alt=''></a>" if shot else "") + (
             "<span class=vid>▶ video</span>" if any(f.endswith(".webm") for f in files) else "")
-        rows.append(f"<tr data-case='{esc(c['id'])}'><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
+        # search the full note, the error and every Expected line, not only the shortened text the table shows
+        find = " ".join(x for x in (c["id"], c["title"], c["status"], c.get("note"), c.get("reason"), c.get("actual"),
+                                    *(e["text"] for e in c["expectations"])) if x)
+        rows.append(f"<tr data-case='{esc(c['id'])}' data-s='{esc(c['status'])}' data-q='{esc(find)}'><td><a href='#{esc(c['id'])}'>{esc(c['id'])}</a></td><td>{esc(c['title'].removeprefix(c['id']).strip())}</td>"
                     f"<td class='s {cls}'>{esc(c['status'])}</td><td>{thumb}</td><td title='{esc(c.get('note'))}'>{esc(short(c.get('note')))}</td></tr>")
         exps = "".join(f"<li class='{'OK' if e['status'] == 'pass' else 'NG' if e['status'] == 'fail' else 'Nottest'}'>"
                        f"{esc(e['status'])}: {esc(e['text'])}</li>" for e in c["expectations"])
@@ -638,10 +703,11 @@ def report(run_dir, trace_path=None):
     fp = run / "fix-plan.md"
     plan = f"<h2>Fix plan</h2><pre>{esc(fp.read_text(encoding='utf-8'))}</pre>" if fp.exists() else ""
     rm = res.get("run_metadata") if isinstance(res.get("run_metadata"), dict) else {}
-    info = {k: rm.get(k, res.get(k)) for k in ("feature", "round", "dump_date", "commits", "run")}  # run_metadata first; top level = legacy alias
+    info = {k: rm.get(k, res.get(k)) for k in ("feature", "round", "dump_date", "commits", "run", "settings")}  # run_metadata first; top level = legacy alias
     commits = ", ".join(f"{k} {v}" for k, v in info["commits"].items()) if isinstance(info["commits"], dict) else str(info["commits"] or "")
+    settings = ", ".join(map(str, info["settings"])) if isinstance(info["settings"], list) else str(info["settings"] or "")  # test-run speed options
     meta = " · ".join(x for x in (f"Round {info['round']}" if info["round"] else "", f"DB dump {info['dump_date']}" if info["dump_date"] else "",
-                                  commits, info["run"] or run.name) if x)
+                                  commits, info["run"] or run.name, settings) if x)
     ready = res.get("readiness", {})
     readiness = (f"<p><b>{'All cases verified OK' if ready.get('ready') and not integrity_error else 'Review required'}</b> · "
                  f"Verified: {ready.get('verified', 0)}/{len(cases)} · Pending: {counts['Pending']} · "
@@ -661,12 +727,12 @@ def report(run_dir, trace_path=None):
     page = f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>{esc(info['feature'] or 'QA')} report</title><style>{CSS}</style></head><body>
 <h1>{esc(info['feature'] or 'QA run')}</h1><div class=meta>{esc(meta)}</div>{readiness}<div class=tiles>{tiles}</div>{cov}
-<h2>Cases</h2><input id=q placeholder="Filter id / status / text"><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
-<tbody>{''.join(rows)}</tbody></table></div>{plan}<h2>Details</h2>{''.join(details)}
-<script>q.oninput=()=>{{const v=q.value.toLowerCase();for(const r of t.tBodies[0].rows){{const d=document.getElementById(r.dataset.case);const hit=(r.textContent+' '+(d?.textContent||'')).toLowerCase().includes(v);r.hidden=!hit;if(d)d.hidden=!hit}}}}
-// only the case in focus (clicked id / summary, or the URL hash) gets the border
+<h2>Cases</h2><div class=bar><input id=q type=search autocomplete=off placeholder="Search id / case / note / expected"><span id=qn class=hint></span></div>
+<div class=chips role=group aria-label="Filter by result">{chips}</div><div class=tcw><table id=t><thead><tr><th>ID</th><th>Case</th><th>Result</th><th>Screen</th><th>Note</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table></div><script>{FILTER_JS}</script>{plan}<h2>Details</h2>{''.join(details)}
+<script>// only the case in focus (clicked id / summary, or the URL hash) gets the border
 const focusCase=d=>{{for(const x of document.querySelectorAll('details[id].focus'))x.classList.remove('focus');d&&d.classList.add('focus')}};
-const openHash=()=>{{const d=document.getElementById(decodeURIComponent(location.hash.slice(1)));if(d&&d.tagName==='DETAILS'){{q.value='';q.oninput();d.open=true;focusCase(d);requestAnimationFrame(()=>d.scrollIntoView({{block:'start'}}))}}}};
+const openHash=()=>{{const d=document.getElementById(decodeURIComponent(location.hash.slice(1)));if(d&&d.tagName==='DETAILS'){{reveal(d);d.open=true;focusCase(d);requestAnimationFrame(()=>d.scrollIntoView({{block:'start'}}))}}}};
 document.addEventListener('click',e=>{{const a=e.target.closest('a[href^="#"]');if(a){{e.preventDefault();history.pushState(null,'',a.getAttribute('href'));return openHash()}}
 const d=e.target.closest('details[id]');if(d)focusCase(d)}});
 addEventListener('popstate',openHash);openHash()</script>
@@ -683,11 +749,14 @@ def main(argv=None):
     c.add_argument("--only", help="comma-separated TC ids: a subset run")
     r = sub.add_parser("report"); r.add_argument("run_dir"); r.add_argument("--trace")
     v = sub.add_parser("verdicts"); v.add_argument("run_dir"); v.add_argument("verdicts", nargs="+")
+    ch = sub.add_parser("chunks"); ch.add_argument("run_dir")
     a = p.parse_args(argv)
     if a.cmd == "collect":  # --only given but blank ("", " , ") is an error in collect, never a silent full run
         collect(a.run_dir, a.cases, a.meta, [x.strip() for x in a.only.split(",") if x.strip()] if a.only is not None else None)
     elif a.cmd == "report":
         report(a.run_dir, a.trace)
+    elif a.cmd == "chunks":
+        merge_chunks(a.run_dir)
     else:
         verdicts(a.run_dir, a.verdicts)
 

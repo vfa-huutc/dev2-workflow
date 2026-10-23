@@ -102,6 +102,49 @@ def main():
     assert "<pre>a,b</pre>" in page and "connectSecApp://x" in page  # text/json evidence is inline, not a download
     import re as _re
     assert all(".zip" in a for a in _re.findall(r"<a href='[^']+' download>", page))  # only traces are downloads
+    # table filters: one chip per status (disabled at 0), a search index with the full error and every Expected line,
+    # the filter script before the details (it works while they load), and the run's speed settings in the header
+    run3 = d / "run-3"; run3.mkdir()
+    (run3 / "pw-report.json").write_text(json.dumps({"suites": [{"specs": [{"title": "TC-buy-0003 ng", "tests": [
+        {"status": "unexpected", "annotations": [], "results": [res("failed", [("EXP: Error screen", True)], error="Error: " + "x" * 300 + " tail")]}]}]}]}))
+    (run3 / "meta.json").write_text(json.dumps({"feature": "buy", "settings": ["retries 0"]}))
+    (d / "cases3.json").write_text(json.dumps({"cases": [{"id": "TC-buy-0003", "small": "ng", "expected": ["Error screen"]},
+                                                         {"id": "TC-buy-0007", "small": "c7", "expected": ["Toast 'Saved' 保存しました"]}]}, ensure_ascii=False))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run3, d / "cases3.json", run3 / "meta.json"); run_results.report(run3)
+    page = (run3 / "report/index.html").read_text()
+    assert "<button type=button class=chip data-s='NG'><span class='s NG'>NG</span> <b>1</b></button>" in page
+    assert "<button type=button class=chip data-s='Flaky' disabled>" in page and "All <b>2</b>" in page
+    assert _re.search(r"<tr data-case='TC-buy-0007' data-s='Not test' data-q='[^']*Toast &#x27;Saved&#x27; 保存しました'>", page)
+    assert _re.search(r"<tr data-case='TC-buy-0003' data-s='NG' data-q='[^']* tail[^']*'>", page) and " tail</td>" not in page  # table shows it shortened
+    assert page.index("const apply") < page.index("<h2>Details</h2>") and "retries 0" in page[:page.index("<h2>Cases")]
+    # pass 1 run in chunks is merged into one pw-report.json for collect; a case in two chunks, or a pass 1 that was not
+    # made from chunks, is refused
+    run4 = d / "run-4"; (run4 / "chunks").mkdir(parents=True)
+    chunk = lambda tc, small, t: {"stats": {"startTime": t, "duration": 1000, "expected": 1}, "suites": [{"specs": [{"title": f"{tc} {small}",
+        "tests": [{"status": "expected", "annotations": [], "results": [res("passed", [("EXP: Error screen", False)])]}]}]}]}
+    (run4 / "chunks/pw-report-c1.json").write_text(json.dumps(chunk("TC-buy-0003", "ng", "2026-10-22T10:05:00Z")))
+    (run4 / "chunks/pw-report-c2.json").write_text(json.dumps(chunk("TC-buy-0004", "flaky", "2026-10-22T10:01:00Z")))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.main(["chunks", str(run4)]); run_results.collect(run4, d / "cases.json")
+    merged = json.loads((run4 / "pw-report.json").read_text())
+    assert merged["stats"]["duration"] == 2000 and merged["stats"]["expected"] == 2 and merged["stats"]["startTime"] == "2026-10-22T10:01:00Z"
+    assert merged["dev2_chunks"] == ["pw-report-c1.json", "pw-report-c2.json"], merged["dev2_chunks"]
+    got4 = {c["id"]: c for c in json.loads((run4 / "results.json").read_text())["cases"]}
+    assert got4["TC-buy-0003"]["execution_status"] == got4["TC-buy-0004"]["execution_status"] == "OK" and got4["TC-buy-0003"]["pass"] == "pw-report.json"
+    (run4 / "chunks/pw-report-c3.json").write_text(json.dumps(chunk("TC-buy-0003", "ng", "2026-10-22T10:09:00Z")))
+    for bad, why in ((run4, "exactly one chunk"), (run3, "no chunks")):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                run_results.merge_chunks(bad)
+            raise AssertionError(f"{bad.name}: merge must be refused")
+        except ValueError as e:
+            assert why in str(e), e
+    (run3 / "chunks").mkdir(); (run3 / "chunks/pw-report-c1.json").write_text(json.dumps(chunk("TC-buy-0003", "ng", "2026-10-22T10:05:00Z")))
+    try:
+        run_results.merge_chunks(run3); raise AssertionError("a pass 1 not made from chunks must not be overwritten")
+    except ValueError as e:
+        assert "never overwritten" in str(e), e
     # Verification must name the exact run/case/result revision. Unconfirmed stays Pending.
     collected = json.loads((run / "results.json").read_text())
     flaky = next(c for c in collected["cases"] if c["id"] == "TC-buy-0004")
