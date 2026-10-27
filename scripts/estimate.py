@@ -28,7 +28,7 @@ from run_results import tests  # noqa: E402
 # Pilot (RoboAdvisor contract-first-buy, 2026-10-22, 787 cases): 93 min of Playwright for 787 tests; each verifier
 # group of ~25 cases took 4-9 min with its siblings running at the same time. Writing tests was not timed.
 PILOT = {"run_s": 7.1, "verify_min": 8.0, "author_min": 1.0}
-GROUP, WAVE = 25, 8   # cases per verifier agent; agents dispatched at once
+GROUP, WAVE = 12, 8   # cases per verifier agent; agents dispatched at once
 LONG_S = 30           # a test this long is usually waiting on a client timeout
 
 

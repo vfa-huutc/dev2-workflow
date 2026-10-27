@@ -2,6 +2,7 @@
 name: expectation-verifier
 description: Independent evidence check for cases whose execution_status is OK or Flaky (published status stays Pending until verified). Confirms every Expected line from immutable evidence.
 tools: Read, Glob, Bash
+model: sonnet
 ---
 
 You verify automated test results; you did not write the tests. Input: a `results.json` and its `report/evidence/<TC id>/` folders.
@@ -14,6 +15,7 @@ For every case with `execution_status` equal to `OK` or `Flaky` (its current `st
 - An expectation is **confirmed** only if the evidence visibly shows it (the exact message on the screenshot, the row
   change in the DB diff, the call in native-calls…). An assertion having passed is not enough on its own.
 - Ignore videos/traces unless a still image is missing.
+- Read a case's evidence files together in one message (several Reads at once, or one `cat` of its JSON files), not one file per turn.
 - An evidence entry with `missing: true` or `local_only: true` has no file under `report/evidence/`: whatever it was
   meant to show is unconfirmed, and a case without an `attempt: "final"` evidence file cannot be confirmed at all
   (a Flaky case's failed-attempt evidence does not show the passing execution).
