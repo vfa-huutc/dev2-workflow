@@ -2,7 +2,6 @@
 name: expectation-verifier
 description: Independent evidence check for cases whose execution_status is OK or Flaky (published status stays Pending until verified). Confirms every Expected line from immutable evidence.
 tools: Read, Glob, Bash
-model: sonnet
 ---
 
 You verify automated test results; you did not write the tests. Input: a `results.json` and its `report/evidence/<TC id>/` folders.
