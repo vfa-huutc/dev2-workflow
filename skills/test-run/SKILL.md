@@ -185,8 +185,9 @@ Verify cases selected by `execution_status: OK|Flaky`; collect deliberately leav
 verification. The verifier JSON must use `schema_version:2`, matching `run_id`/`run_revision`, and per case matching
 `id`/`case_revision`/`result_revision` plus `verdict` and `reason`. Never reuse an old verdict after a rerun or evidence
 change. A strict engine gate is not proof that host subagent dispatch has been tested.
-More than 25 OK/Flaky cases → one verifier per group of about 25 (cases of one spec item together), all dispatched in one
-message, each with its case ids and its own output `$RUN/verdicts-<n>.json`; apply them together:
+More than 12 OK/Flaky cases → one verifier per group of about 12 (cases of one spec item together), at most 8 at a time
+(8 per message, the next 8 once those have returned: the estimate assumes these waves), each with its case ids and its
+own output `$RUN/verdicts-<n>.json`; apply them together:
 `uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts-1.json $RUN/verdicts-2.json …` — list this pass's packets
 explicitly, never a glob: it would also pick up packets of an earlier `run_revision`, which are refused (a packet names only
 the cases it judged; batches are disjoint — two packets judging one case differently are refused — and every packet carries

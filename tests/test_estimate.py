@@ -46,7 +46,13 @@ def main():
     (f / "run-2/timing.json").write_text(json.dumps(tm))
     est, _ = quiet(estimate.plan, f, gen=gen)
     assert est["author"]["min_per_test"] == 4 and est["author"]["src"] == "1 timed runs", est["author"]
-    assert est["verify"]["min"] == 6, est["verify"]
+    assert abs(est["verify"]["min"] - 6 / 25 * estimate.GROUP) < 1e-9, est["verify"]  # timed without a group size: 25 cases
+    # a run timed with 12-case groups mixes in per case: median of 0.24 and 0.3 min per case
+    (f / "run-3").mkdir()
+    (f / "run-3/timing.json").write_text(json.dumps({"verify": {
+        "start": "2026-10-23T11:00:00+07:00", "end": "2026-10-23T11:03:36+07:00", "agents": "1", "group": 12}}))
+    est, _ = quiet(estimate.plan, f, gen=gen)
+    assert abs(est["verify"]["min"] - 0.27 * estimate.GROUP) < 1e-9 and est["verify"]["src"] == "2 timed runs", est["verify"]
     # subset: only the given ids
     est, _ = quiet(estimate.plan, f, only=["TC-buy-0005"])
     assert est["cases"] == 1 and est["tests"]["write"] == ["TC-buy-0005"]
@@ -62,6 +68,9 @@ def main():
     _, out = quiet(estimate.main, ["mark", str(f / "run-2"), "run", "start"])
     _, out = quiet(estimate.main, ["mark", str(f / "run-2"), "run", "end"])
     assert out.startswith("run: <1 min (estimated 1 min) · elapsed_seconds="), out
+    quiet(estimate.main, ["mark", str(f / "run-2"), "verify", "start", "agents=3"])
+    v = json.loads((f / "run-2/timing.json").read_text())["verify"]
+    assert v["group"] == estimate.GROUP and v["agents"] == "3", v
     print("ok")
 
 

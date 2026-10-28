@@ -14,8 +14,9 @@ plan  counts the tests to write (no test yet), update (case text changed since c
       test from pw-report*.json, writing and verifying from timing.json; a phase with no history uses the pilot
       figure and says so. --workers only when qa/profile.md says the tests are isolated per worker.
       --save writes the estimate into <run_dir>/timing.json, so mark can compare and later plans learn from it.
-mark  stamps a phase start/end in <run_dir>/timing.json (agents = parallel authoring agents / verifier agents);
-      end prints the actual time next to the estimate (run: also elapsed_seconds, for an engine run's meta.json).
+mark  stamps a phase start/end in <run_dir>/timing.json (agents = parallel authoring agents / verifier agents;
+      verify start also records the cases per verifier); end prints the actual time next to the estimate (run: also
+      elapsed_seconds, for an engine run's meta.json).
 """
 import argparse, datetime, json, math, statistics, sys
 from pathlib import Path
@@ -26,9 +27,10 @@ from contracts import case_revision  # noqa: E402
 from run_results import tests  # noqa: E402
 
 # Pilot (RoboAdvisor contract-first-buy, 2026-10-22, 787 cases): 93 min of Playwright for 787 tests; each verifier
-# group of ~25 cases took 4-9 min with its siblings running at the same time. Writing tests was not timed.
-PILOT = {"run_s": 7.1, "verify_min": 8.0, "author_min": 1.0}
-GROUP, WAVE = 25, 8   # cases per verifier agent; agents dispatched at once
+# group of ~25 cases took 4-9 min with its siblings running at the same time, so ~8/25 min per case. Writing tests
+# was not timed.
+PILOT = {"run_s": 7.1, "verify_case_min": 8.0 / 25, "author_min": 1.0}
+GROUP, WAVE = 12, 8   # cases per verifier agent; agents dispatched at once
 LONG_S = 30           # a test this long is usually waiting on a client timeout
 
 
@@ -117,8 +119,9 @@ def history(feature):
         if a.get("start") and a.get("end") and units >= 5:
             h["author"].append(minutes(a["start"], a["end"]) * int(a.get("agents", 1)) / units)
         v = t.get("verify", {})
-        if v.get("start") and v.get("end"):
-            h["verify"].append(minutes(v["start"], v["end"]) / max(1, math.ceil(int(v.get("agents", 1)) / WAVE)))
+        if v.get("start") and v.get("end"):  # per case, so runs timed with another group size still teach this one
+            h["verify"].append(minutes(v["start"], v["end"]) / max(1, math.ceil(int(v.get("agents", 1)) / WAVE))
+                               / int(v.get("group", 25)))  # timing without a group size had ~25-case groups
     return h
 
 
@@ -129,7 +132,7 @@ def plan(feature, only=None, gen=None, agents=4, workers=1, save=None):
     n, units = len(cases), len(t["write"]) + 0.5 * len(t["update"])
     run_s = h["run_s"] or PILOT["run_s"]
     author_rate = statistics.median(h["author"]) if h["author"] else PILOT["author_min"]
-    wave = statistics.median(h["verify"]) if h["verify"] else PILOT["verify_min"]
+    wave = (statistics.median(h["verify"]) if h["verify"] else PILOT["verify_case_min"]) * GROUP
     groups = math.ceil(n * h["ok_share"] / GROUP)
     est = {"cases": n, "tests": t,
            "author": {"min": units * author_rate, "agents": 1, "min_per_test": author_rate,
@@ -183,6 +186,8 @@ def mark(run_dir, phase, edge, pairs=()):
     data = json.loads(p.read_text()) if p.exists() else {}
     ph = data.setdefault(phase, {})
     ph[edge] = now()
+    if phase == "verify" and edge == "start":
+        ph["group"] = GROUP  # later plans read verify time per case from it
     ph.update(kv.split("=", 1) for kv in pairs)
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1))
     if edge == "end" and ph.get("start"):
