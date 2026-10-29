@@ -44,7 +44,7 @@ never present it as measured.
 Estimate under 20 min → print it and go on. Otherwise show it and ask **once** (multi-select; nothing picked = the
 standard run), listing only the options that apply, each with its saving from the estimate:
 - **Same quality** (same assertions, evidence and verifier; only the order or the waiting changes):
-  - *Parallel authoring*: one agent per spec group (step 4 "Parallel authoring").
+  - *Parallel authoring*: one agent per spec group, at most 6 (step 4 "Parallel authoring").
   - *Overlap*: the pass runs in chunks. Reused tests go first, then each group as soon as its file is ready, while the
     other groups are still being written (step 5 "Chunks").
   - *Shorter stub timeouts* (only when the estimate lists slow tests): when they wait on a client timeout against a
@@ -129,8 +129,10 @@ Apply every "Extra checkpoint" in `qa/profile.md` (e.g. a stub URL for an extern
   - **Native** (native mobile app screens, not a webview): `notTest('native app runner not configured')` unless
     `qa/profile.md` defines a native runner.
 - **Parallel authoring** (step 0 option): put the finalized `cases.gen.ts` in place first (first bullet), then dispatch
-  one agent per spec group, all in one message. Give each one its case ids, this step's text, `qa/profile.md`, `cases.json`, the `cases.gen.ts` path, the
-  FE/BE source roots and its dry-run command:
+  one agent per spec group, all in one message — at most 6 agents: more groups → merge the smallest neighbouring groups
+  until 6 remain. Give each one its case ids, this step's text, `qa/profile.md`, its own cases file (only its group:
+  `uv run PLUGIN/scripts/cases_ts.py subset <finalized-cases.json> WS/qa/<feature>/dry-<group>/cases.json <its ids joined by ,>`,
+  never the whole `cases.json`), the `cases.gen.ts` path, the FE/BE source roots and its dry-run command:
   `PLUGIN/scripts/pw_lock.sh WS env RUN_DIR=WS/qa/<feature>/dry-<group> SPEC_DIR=specs/<feature> ./node_modules/.bin/playwright test --retries=0 <group>.pw.ts`
   (run from `tests.dir`). The lock makes dry runs take turns on the one stack. `dry-*`, never `run-*`, because a dry run is
   not a run. Each agent writes only `specs/<feature>/<group>.pw.ts` and asks you for any helper change. Before a group
@@ -185,8 +187,8 @@ Verify cases selected by `execution_status: OK|Flaky`; collect deliberately leav
 verification. The verifier JSON must use `schema_version:2`, matching `run_id`/`run_revision`, and per case matching
 `id`/`case_revision`/`result_revision` plus `verdict` and `reason`. Never reuse an old verdict after a rerun or evidence
 change. A strict engine gate is not proof that host subagent dispatch has been tested.
-More than 12 OK/Flaky cases → one verifier per group of about 12 (cases of one spec item together), at most 8 at a time
-(8 per message, the next 8 once those have returned: the estimate assumes these waves), each with its case ids and its
+More than 12 OK/Flaky cases → one verifier per group of about 12 (cases of one spec item together), at most 6 at a time
+(6 per message, the next 6 once those have returned: the estimate assumes these waves), each with its case ids and its
 own output `$RUN/verdicts-<n>.json`; apply them together:
 `uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts-1.json $RUN/verdicts-2.json …` — list this pass's packets
 explicitly, never a glob: it would also pick up packets of an earlier `run_revision`, which are refused (a packet names only

@@ -8,6 +8,10 @@
 In a spec:  import { tc } from './cases.gen';
             test(tc('0007').title, async ({ page }) => { await expectation(tc('0007').expected[0], …) });
 test-run step 4 re-runs it before every run (cases.json may have changed); the file is generated, never edited by hand.
+
+  uv run cases_ts.py subset <cases.json> <out.json> <id,id,…>
+
+writes only those cases (other top-level keys kept), so a parallel authoring agent reads its own group, not every case.
 """
 import json, re, sys
 from pathlib import Path
@@ -38,5 +42,19 @@ def main(src, out):
     print(f"{len(d)} cases -> {Path(out).resolve()}")
 
 
+def subset(src, out, ids):
+    data = json.loads(Path(src).read_text())
+    want = [i.strip() for i in (ids.split(",") if isinstance(ids, str) else ids) if i.strip()]
+    by_id = {c["id"]: c for c in data.get("cases", [])}
+    if missing := [i for i in want if i not in by_id]:
+        raise ValueError(f"not in {src}: {', '.join(missing)}")
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    Path(out).write_text(json.dumps({**data, "cases": [by_id[i] for i in want]}, ensure_ascii=False, indent=1) + "\n")
+    print(f"{len(want)} cases -> {Path(out).resolve()}")
+
+
 if __name__ == "__main__":
-    main(*sys.argv[1:3])
+    if sys.argv[1:2] == ["subset"]:
+        subset(*sys.argv[2:5])
+    else:
+        main(*sys.argv[1:3])

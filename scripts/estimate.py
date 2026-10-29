@@ -30,7 +30,8 @@ from run_results import tests  # noqa: E402
 # group of ~25 cases took 4-9 min with its siblings running at the same time, so ~8/25 min per case. Writing tests
 # was not timed.
 PILOT = {"run_s": 7.1, "verify_case_min": 8.0 / 25, "author_min": 1.0}
-GROUP, WAVE = 12, 8   # cases per verifier agent; agents dispatched at once
+MAX_AGENTS = 6        # agents dispatched at once: verifier waves and parallel authoring
+GROUP, WAVE = 12, MAX_AGENTS   # cases per verifier agent; agents dispatched at once
 LONG_S = 30           # a test this long is usually waiting on a client timeout
 
 
@@ -120,13 +121,15 @@ def history(feature):
             h["author"].append(minutes(a["start"], a["end"]) * int(a.get("agents", 1)) / units)
         v = t.get("verify", {})
         if v.get("start") and v.get("end"):  # per case, so runs timed with another group size still teach this one
-            h["verify"].append(minutes(v["start"], v["end"]) / max(1, math.ceil(int(v.get("agents", 1)) / WAVE))
+            waves = math.ceil(int(v.get("agents", 1)) / int(v.get("wave", 8)))  # timing without a wave size had 8-agent waves
+            h["verify"].append(minutes(v["start"], v["end"]) / max(1, waves)
                                / int(v.get("group", 25)))  # timing without a group size had ~25-case groups
     return h
 
 
 def plan(feature, only=None, gen=None, agents=4, workers=1, save=None):
     feature = Path(feature)
+    agents = max(1, min(agents, MAX_AGENTS))
     cases, t, changes_known = classify(feature, set(only or []), gen)
     h = history(feature)
     n, units = len(cases), len(t["write"]) + 0.5 * len(t["update"])
@@ -187,7 +190,7 @@ def mark(run_dir, phase, edge, pairs=()):
     ph = data.setdefault(phase, {})
     ph[edge] = now()
     if phase == "verify" and edge == "start":
-        ph["group"] = GROUP  # later plans read verify time per case from it
+        ph["group"], ph["wave"] = GROUP, WAVE  # later plans read verify time per case from them
     ph.update(kv.split("=", 1) for kv in pairs)
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1))
     if edge == "end" and ph.get("start"):

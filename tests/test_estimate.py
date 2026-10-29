@@ -70,7 +70,17 @@ def main():
     assert out.startswith("run: <1 min (estimated 1 min) · elapsed_seconds="), out
     quiet(estimate.main, ["mark", str(f / "run-2"), "verify", "start", "agents=3"])
     v = json.loads((f / "run-2/timing.json").read_text())["verify"]
-    assert v["group"] == estimate.GROUP and v["agents"] == "3", v
+    assert v["group"] == estimate.GROUP and v["wave"] == estimate.WAVE == 6 and v["agents"] == "3", v
+    # more authoring agents than the cap are not offered
+    est, _ = quiet(estimate.plan, f, gen=gen, agents=10)
+    assert est["levers"]["parallel_authoring"]["agents"] == estimate.MAX_AGENTS, est["levers"]
+    # a run timed with 6-agent waves: 12 agents = 2 waves of 3 min for 12-case groups → 0.25 min per case
+    for r in ("run-2", "run-3"):
+        (f / r / "timing.json").unlink()
+    (f / "run-3/timing.json").write_text(json.dumps({"verify": {
+        "start": "2026-10-23T11:00:00+07:00", "end": "2026-10-23T11:06:00+07:00", "agents": "12", "group": 12, "wave": 6}}))
+    est, _ = quiet(estimate.plan, f, gen=gen)
+    assert abs(est["verify"]["min"] / estimate.GROUP / max(1, -(-est["verify"]["agents"] // estimate.WAVE)) - 0.25) < 1e-9, est["verify"]
     print("ok")
 
 
