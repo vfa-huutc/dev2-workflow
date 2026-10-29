@@ -15,8 +15,9 @@ plan  counts the tests to write (no test yet), update (case text changed since c
       figure and says so. --workers only when qa/profile.md says the tests are isolated per worker.
       --save writes the estimate into <run_dir>/timing.json, so mark can compare and later plans learn from it.
 mark  stamps a phase start/end in <run_dir>/timing.json (agents = parallel authoring agents / verifier agents;
-      verify start also records the cases per verifier); end prints the actual time next to the estimate (run: also
-      elapsed_seconds, for an engine run's meta.json).
+      verify start also records the cases per verifier and what the verifiers will read — cases, images, text and
+      db-diff KB — as a cost proxy); end prints the actual time next to the estimate (run: also elapsed_seconds, for an
+      engine run's meta.json; verify: also that read load).
 """
 import argparse, datetime, json, math, statistics, sys
 from pathlib import Path
@@ -184,6 +185,27 @@ def plan(feature, only=None, gen=None, agents=4, workers=1, save=None):
     return est
 
 
+def verify_load(run):
+    """What the verifiers read: final-attempt evidence of OK/Flaky cases (videos and traces are skipped) and db-diff/.
+    Token use is not visible to a script; images and bytes read are the proxy that moves with it."""
+    f = run / "results.json"
+    if not f.exists():
+        return None
+    cases = [c for c in json.loads(f.read_text()).get("cases", []) if c.get("execution_status") in ("OK", "Flaky")]
+    images, text = 0, 0
+    for c in cases:
+        for e in c.get("evidence", []):
+            path = run / "report" / "evidence" / c["id"] / (e.get("file") or "")
+            if e.get("attempt") != "final" or not e.get("file") or path.suffix in (".webm", ".zip") or not path.is_file():
+                continue
+            if path.suffix in (".png", ".jpg", ".jpeg"):
+                images += 1
+            else:
+                text += path.stat().st_size
+    diff = sum(x.stat().st_size for x in (run / "db-diff").glob("*.json")) if (run / "db-diff").is_dir() else 0
+    return {"cases": len(cases), "images": images, "text_kb": round(text / 1024), "db_diff_kb": round(diff / 1024)}
+
+
 def mark(run_dir, phase, edge, pairs=()):
     p = Path(run_dir) / "timing.json"
     data = json.loads(p.read_text()) if p.exists() else {}
@@ -191,13 +213,17 @@ def mark(run_dir, phase, edge, pairs=()):
     ph[edge] = now()
     if phase == "verify" and edge == "start":
         ph["group"], ph["wave"] = GROUP, WAVE  # later plans read verify time per case from them
+        if load := verify_load(Path(run_dir)):
+            ph["load"] = load
     ph.update(kv.split("=", 1) for kv in pairs)
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1))
     if edge == "end" and ph.get("start"):
         est = data.get("estimate", {}).get(phase, {}).get("min")
         took = minutes(ph["start"], ph["end"])
         print(f"{phase}: {fmt(took)}" + (f" (estimated {fmt(est)})" if est is not None else "")
-              + (f" · elapsed_seconds={round(took * 60)}" if phase == "run" else ""))
+              + (f" · elapsed_seconds={round(took * 60)}" if phase == "run" else "")
+              + (" · read: {cases} cases, {images} images, {text_kb} KB text, {db_diff_kb} KB db-diff".format(**ph["load"])
+                 if phase == "verify" and ph.get("load") else ""))
     print(f"timing:   {p.resolve()}")
 
 

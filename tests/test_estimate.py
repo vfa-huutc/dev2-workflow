@@ -81,6 +81,25 @@ def main():
         "start": "2026-10-23T11:00:00+07:00", "end": "2026-10-23T11:06:00+07:00", "agents": "12", "group": 12, "wave": 6}}))
     est, _ = quiet(estimate.plan, f, gen=gen)
     assert abs(est["verify"]["min"] / estimate.GROUP / max(1, -(-est["verify"]["agents"] // estimate.WAVE)) - 0.25) < 1e-9, est["verify"]
+
+    # verify start records what the verifiers read: final evidence of OK/Flaky cases, no video/trace, plus db-diff/
+    run = f / "run-4"; ev = run / "report/evidence"
+    for tc, files in {"TC-buy-0001": {"screenshot.png": 10, "db-after.json": 2048, "video.webm": 9999, "attempt1-x.png": 5},
+                      "TC-buy-0002": {"screenshot.png": 10}}.items():
+        (ev / tc).mkdir(parents=True)
+        for name, size in files.items():
+            (ev / tc / name).write_bytes(b"x" * size)
+    final = lambda tc, names: [{"file": n, "attempt": "attempt1" if n.startswith("attempt1-") else "final"} for n in names]
+    (run / "results.json").write_text(json.dumps({"cases": [
+        {"id": "TC-buy-0001", "execution_status": "Flaky",
+         "evidence": final("TC-buy-0001", ["screenshot.png", "db-after.json", "video.webm", "attempt1-x.png"])},
+        {"id": "TC-buy-0002", "execution_status": "NG", "evidence": final("TC-buy-0002", ["screenshot.png"])}]}))
+    (run / "db-diff").mkdir(); (run / "db-diff/TC-buy-0001.json").write_bytes(b"x" * 1024)
+    quiet(estimate.main, ["mark", str(run), "verify", "start", "agents=1"])
+    _, out = quiet(estimate.main, ["mark", str(run), "verify", "end"])
+    load = json.loads((run / "timing.json").read_text())["verify"]["load"]
+    assert load == {"cases": 1, "images": 1, "text_kb": 2, "db_diff_kb": 1}, load
+    assert "read: 1 cases, 1 images, 2 KB text, 1 KB db-diff" in out, out
     print("ok")
 
 
