@@ -179,8 +179,11 @@ A real app/spec mismatch stays NG.
   duplicate, unexpected or malformed entries are not successful coverage.
 
 ## 7. Expectation verifier (separate agent — mandatory, see conventions)
+First `uv run PLUGIN/scripts/run_results.py dbdiff $RUN` (after every collect, so it matches the current evidence): it
+writes `$RUN/db-diff/<TC id>.json`, the rows each OK/Flaky case's `db-before*` / `db-after*` snapshots differ by, so the
+verifier reads a few rows instead of whole tables. It is derived, not evidence: it never goes into the report.
 Dispatch the **expectation-verifier** agent (fresh context) with **paths only**: `$RUN/results.json`,
-`$RUN/report/evidence/`, finalized selected cases, plus what each evidence file is (table names, time zone). Do not tell
+`$RUN/report/evidence/`, `$RUN/db-diff/`, finalized selected cases, plus what each evidence file is (table names, time zone). Do not tell
 it which cases you think pass. Give it the output path `$RUN/verdicts.json` (it writes the file itself), then apply it by script:
 `uv run PLUGIN/scripts/run_results.py verdicts $RUN $RUN/verdicts.json` — unconfirmed or unchecked OKs become `Pending`.
 Verify cases selected by `execution_status: OK|Flaky`; collect deliberately leaves their current `status` Pending until
