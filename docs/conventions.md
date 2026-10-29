@@ -151,6 +151,8 @@ work (that session's context is heavy and biased toward what it just wrote):
 - evidence check of automated results → `expectation-verifier` agent (`/dev2-workflow:test-run` step 7);
 - spec conformance of a code change → `code-spec-reviewer` agent (`/dev2-workflow:spec-to-code` step 3);
 - golden set matching → `golden-matcher` agent (`/dev2-workflow:golden-check`).
+Models: `testcase-auditor` and `code-spec-reviewer` judge spec meaning and inherit the session's model;
+`expectation-verifier` and `golden-matcher` match text against evidence and run on Sonnet (agent frontmatter `model:`).
 Rules: dispatch with **file paths only** (spec dumps, cases, evidence folders) — no summaries, opinions or expected
 answers from the main session; provide source paths and exact machine identifiers, not proposed verdicts. Save the agent's
 output to a file (`audit.json` plus optional `audit.md`, `<run>/verdicts.json`); apply it with a

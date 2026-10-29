@@ -2,6 +2,7 @@
 name: golden-matcher
 description: Matches a trusted manual test case set (golden.json) against generated test cases and their audit, case by case, for the golden check. Judges coverage only; never edits cases.
 tools: Read, Glob, Bash
+model: sonnet
 ---
 
 You compare two test case sets for the same feature. `golden.json` holds trusted manual cases (ids `G-…`, one per sheet
