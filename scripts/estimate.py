@@ -15,8 +15,9 @@ plan  counts the tests to write (no test yet), update (case text changed since c
       figure and says so. --workers only when qa/profile.md says the tests are isolated per worker.
       --save writes the estimate into <run_dir>/timing.json, so mark can compare and later plans learn from it.
 mark  stamps a phase start/end in <run_dir>/timing.json (agents = parallel authoring agents / verifier agents;
-      verify start also records the cases per verifier); end prints the actual time next to the estimate (run: also
-      elapsed_seconds, for an engine run's meta.json).
+      verify start also records the cases per verifier and what the verifiers will read — cases, images, text and
+      db-diff KB — as a cost proxy); end prints the actual time next to the estimate (run: also elapsed_seconds, for an
+      engine run's meta.json; verify: also that read load).
 """
 import argparse, datetime, json, math, statistics, sys
 from pathlib import Path
@@ -30,7 +31,8 @@ from run_results import tests  # noqa: E402
 # group of ~25 cases took 4-9 min with its siblings running at the same time, so ~8/25 min per case. Writing tests
 # was not timed.
 PILOT = {"run_s": 7.1, "verify_case_min": 8.0 / 25, "author_min": 1.0}
-GROUP, WAVE = 12, 8   # cases per verifier agent; agents dispatched at once
+MAX_AGENTS = 6        # agents dispatched at once: verifier waves and parallel authoring
+GROUP, WAVE = 12, MAX_AGENTS   # cases per verifier agent; agents dispatched at once
 LONG_S = 30           # a test this long is usually waiting on a client timeout
 
 
@@ -120,13 +122,15 @@ def history(feature):
             h["author"].append(minutes(a["start"], a["end"]) * int(a.get("agents", 1)) / units)
         v = t.get("verify", {})
         if v.get("start") and v.get("end"):  # per case, so runs timed with another group size still teach this one
-            h["verify"].append(minutes(v["start"], v["end"]) / max(1, math.ceil(int(v.get("agents", 1)) / WAVE))
+            waves = math.ceil(int(v.get("agents", 1)) / int(v.get("wave", 8)))  # timing without a wave size had 8-agent waves
+            h["verify"].append(minutes(v["start"], v["end"]) / max(1, waves)
                                / int(v.get("group", 25)))  # timing without a group size had ~25-case groups
     return h
 
 
 def plan(feature, only=None, gen=None, agents=4, workers=1, save=None):
     feature = Path(feature)
+    agents = max(1, min(agents, MAX_AGENTS))
     cases, t, changes_known = classify(feature, set(only or []), gen)
     h = history(feature)
     n, units = len(cases), len(t["write"]) + 0.5 * len(t["update"])
@@ -181,20 +185,45 @@ def plan(feature, only=None, gen=None, agents=4, workers=1, save=None):
     return est
 
 
+def verify_load(run):
+    """What the verifiers read: final-attempt evidence of OK/Flaky cases (videos and traces are skipped) and db-diff/.
+    Token use is not visible to a script; images and bytes read are the proxy that moves with it."""
+    f = run / "results.json"
+    if not f.exists():
+        return None
+    cases = [c for c in json.loads(f.read_text()).get("cases", []) if c.get("execution_status") in ("OK", "Flaky")]
+    images, text = 0, 0
+    for c in cases:
+        for e in c.get("evidence", []):
+            path = run / "report" / "evidence" / c["id"] / (e.get("file") or "")
+            if e.get("attempt") != "final" or not e.get("file") or path.suffix in (".webm", ".zip") or not path.is_file():
+                continue
+            if path.suffix in (".png", ".jpg", ".jpeg"):
+                images += 1
+            else:
+                text += path.stat().st_size
+    diff = sum(x.stat().st_size for x in (run / "db-diff").glob("*.json")) if (run / "db-diff").is_dir() else 0
+    return {"cases": len(cases), "images": images, "text_kb": round(text / 1024), "db_diff_kb": round(diff / 1024)}
+
+
 def mark(run_dir, phase, edge, pairs=()):
     p = Path(run_dir) / "timing.json"
     data = json.loads(p.read_text()) if p.exists() else {}
     ph = data.setdefault(phase, {})
     ph[edge] = now()
     if phase == "verify" and edge == "start":
-        ph["group"] = GROUP  # later plans read verify time per case from it
+        ph["group"], ph["wave"] = GROUP, WAVE  # later plans read verify time per case from them
+        if load := verify_load(Path(run_dir)):
+            ph["load"] = load
     ph.update(kv.split("=", 1) for kv in pairs)
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1))
     if edge == "end" and ph.get("start"):
         est = data.get("estimate", {}).get(phase, {}).get("min")
         took = minutes(ph["start"], ph["end"])
         print(f"{phase}: {fmt(took)}" + (f" (estimated {fmt(est)})" if est is not None else "")
-              + (f" · elapsed_seconds={round(took * 60)}" if phase == "run" else ""))
+              + (f" · elapsed_seconds={round(took * 60)}" if phase == "run" else "")
+              + (" · read: {cases} cases, {images} images, {text_kb} KB text, {db_diff_kb} KB db-diff".format(**ph["load"])
+                 if phase == "verify" and ph.get("load") else ""))
     print(f"timing:   {p.resolve()}")
 
 

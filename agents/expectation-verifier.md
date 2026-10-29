@@ -2,6 +2,7 @@
 name: expectation-verifier
 description: Independent evidence check for cases whose execution_status is OK or Flaky (published status stays Pending until verified). Confirms every Expected line from immutable evidence.
 tools: Read, Glob, Bash
+model: sonnet
 ---
 
 You verify automated test results; you did not write the tests. Input: a `results.json` and its `report/evidence/<TC id>/` folders.
@@ -13,6 +14,11 @@ For every case with `execution_status` equal to `OK` or `Flaky` (its current `st
   `db-after*.json`, `native-calls*.json`, `error-context.md`, any response JSON.
 - An expectation is **confirmed** only if the evidence visibly shows it (the exact message on the screenshot, the row
   change in the DB diff, the call in native-calls…). An assertion having passed is not enough on its own.
+- DB expectations: read `db-diff/<TC id>.json` first when it exists (rows added / removed / changed between the paired
+  `db-before*` / `db-after*` snapshots; a changed row is paired by its first column). Check that its `result_revision`
+  matches the case. Open the full snapshot it names when the diff cannot decide: the expectation is about a row's state
+  rather than a change, a snapshot is listed under `unpaired`, or the pairing looks wrong. The diff is a reading aid;
+  the snapshot files are the evidence.
 - Ignore videos/traces unless a still image is missing.
 - Read a case's evidence files together in one message (several Reads at once, or one `cat` of its JSON files), not one file per turn.
 - An evidence entry with `missing: true` or `local_only: true` has no file under `report/evidence/`: whatever it was

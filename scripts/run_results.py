@@ -7,6 +7,7 @@
   uv run run_results.py report  <run_dir> [--trace trace.json]
   uv run run_results.py verdicts <run_dir> <verdicts.json> [<verdicts-2.json> …]   # expectation-verifier output(s)
   uv run run_results.py chunks  <run_dir>   # pass 1 run in chunks: chunks/pw-report-c<n>.json -> pw-report.json
+  uv run run_results.py dbdiff  <run_dir>   # before the verifier: db-diff/<TC id>.json, the rows each OK/Flaky case changed
 
 collect reads <run_dir>/pw-report.json (pass 1) and pw-report-pass<n>.json (PW_PASS=-pass<n>) in pass order — any other
 pw-report*.json name is refused — keeps execution history and writes results.json plus evidence. Successful executions start Pending;
@@ -789,6 +790,79 @@ addEventListener('popstate',openHash);openHash()</script>
     print(f"report:   {(run / 'report' / 'index.html').resolve()}")
 
 
+DB_SNAPSHOT = re.compile(r"^db-(before|after)\b")
+
+
+def row_diff(before, after):
+    """Rows as a multiset: added / removed, and a removed + added row sharing the first column's value as changed."""
+    key = lambda r: json.dumps(r, sort_keys=True, ensure_ascii=False)
+    left = {}
+    for r in before:
+        left.setdefault(key(r), []).append(r)
+    added, unchanged = [], 0
+    for r in after:
+        if left.get(key(r)):
+            left[key(r)].pop(); unchanged += 1
+        else:
+            added.append(r)
+    removed = [r for rs in left.values() for r in rs]
+    first = lambda r: (next(iter(r)), json.dumps(next(iter(r.values())), ensure_ascii=False)) if isinstance(r, dict) and r else None
+    changed = []
+    for r in list(removed):
+        k = first(r)
+        match = next((a for a in added if k is not None and first(a) == k and set(a) == set(r)), None)
+        if match is not None:
+            removed.remove(r); added.remove(match)
+            changed.append({"key": {k[0]: r[k[0]]}, "before": {f: r[f] for f in r if r[f] != match[f]},
+                            "after": {f: match[f] for f in r if r[f] != match[f]}})
+    return {"added": added, "removed": removed, "changed": changed, "unchanged": unchanged}
+
+
+def db_diff(run_dir):
+    """<run>/db-diff/<TC id>.json for every OK/Flaky case: the final attempt's db-before*/db-after* snapshots paired by
+    identical sql + params, reduced to the rows that differ. Derived, never evidence: the verifier reads it first and opens
+    the full snapshot (named in it, with its sha256) when the diff cannot decide."""
+    run = safe_path(run_dir)
+    res = json.loads((run / "results.json").read_text())
+    root, out_dir = run / "report" / "evidence", run / "db-diff"
+    written = 0
+    for c in res["cases"]:
+        if c.get("execution_status") not in SUCCESS:
+            continue
+        snaps = {"before": [], "after": []}
+        for e in c.get("evidence", []):
+            if e.get("attempt") != "final" or not e.get("file") or not (m := DB_SNAPSHOT.match(e.get("name", ""))):
+                continue
+            path = safe_path(root / c["id"] / e["file"])
+            if not path.is_file() or file_hash(path) != e.get("sha256"):
+                raise ValueError(f"{c['id']}: evidence missing or changed; collect again")
+            data = json.loads(path.read_text())
+            snaps[m[1]].append({"file": e["file"], "sha256": e["sha256"], "sql": data.get("sql"),
+                                "params": data.get("params"), "rows": data.get("rows") or []})
+        if not snaps["before"] and not snaps["after"]:
+            continue
+        tables, after = [], list(snaps["after"])
+        for b in snaps["before"]:
+            a = next((x for x in after if (x["sql"], x["params"]) == (b["sql"], b["params"])), None)
+            if a is None:
+                continue
+            after.remove(a)
+            tables.append({"sql": b["sql"], "params": b["params"],
+                           "before": {"file": b["file"], "sha256": b["sha256"], "rows": len(b["rows"])},
+                           "after": {"file": a["file"], "sha256": a["sha256"], "rows": len(a["rows"])},
+                           **row_diff(b["rows"], a["rows"])})
+        paired = {t[s]["file"] for t in tables for s in ("before", "after")}
+        unpaired = [{"file": s["file"], "sha256": s["sha256"], "sql": s["sql"], "rows": len(s["rows"])}
+                    for s in snaps["before"] + snaps["after"] if s["file"] not in paired]
+        atomic_write_json(out_dir / f"{c['id']}.json", {
+            "id": c["id"], "run_revision": res.get("run_revision"), "result_revision": c.get("result_revision"),
+            "note": "derived from the evidence files named here; a row's state that did not change is only in the full snapshot",
+            "tables": tables, "unpaired": unpaired})
+        written += 1
+    print(f"{written} cases -> {out_dir.resolve()}/<TC id>.json")
+    return written
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -798,6 +872,7 @@ def main(argv=None):
     r.add_argument("--attach", nargs="*", default=[], help="files offered for download in the report header (e.g. the test case Excel)")
     v = sub.add_parser("verdicts"); v.add_argument("run_dir"); v.add_argument("verdicts", nargs="+")
     ch = sub.add_parser("chunks"); ch.add_argument("run_dir")
+    dd = sub.add_parser("dbdiff"); dd.add_argument("run_dir")
     a = p.parse_args(argv)
     if a.cmd == "collect":  # --only given but blank ("", " , ") is an error in collect, never a silent full run
         collect(a.run_dir, a.cases, a.meta, [x.strip() for x in a.only.split(",") if x.strip()] if a.only is not None else None)
@@ -805,6 +880,8 @@ def main(argv=None):
         report(a.run_dir, a.trace, a.attach)
     elif a.cmd == "chunks":
         merge_chunks(a.run_dir)
+    elif a.cmd == "dbdiff":
+        db_diff(a.run_dir)
     else:
         verdicts(a.run_dir, a.verdicts)
 

@@ -70,7 +70,36 @@ def main():
     assert out.startswith("run: <1 min (estimated 1 min) · elapsed_seconds="), out
     quiet(estimate.main, ["mark", str(f / "run-2"), "verify", "start", "agents=3"])
     v = json.loads((f / "run-2/timing.json").read_text())["verify"]
-    assert v["group"] == estimate.GROUP and v["agents"] == "3", v
+    assert v["group"] == estimate.GROUP and v["wave"] == estimate.WAVE == 6 and v["agents"] == "3", v
+    # more authoring agents than the cap are not offered
+    est, _ = quiet(estimate.plan, f, gen=gen, agents=10)
+    assert est["levers"]["parallel_authoring"]["agents"] == estimate.MAX_AGENTS, est["levers"]
+    # a run timed with 6-agent waves: 12 agents = 2 waves of 3 min for 12-case groups → 0.25 min per case
+    for r in ("run-2", "run-3"):
+        (f / r / "timing.json").unlink()
+    (f / "run-3/timing.json").write_text(json.dumps({"verify": {
+        "start": "2026-10-23T11:00:00+07:00", "end": "2026-10-23T11:06:00+07:00", "agents": "12", "group": 12, "wave": 6}}))
+    est, _ = quiet(estimate.plan, f, gen=gen)
+    assert abs(est["verify"]["min"] / estimate.GROUP / max(1, -(-est["verify"]["agents"] // estimate.WAVE)) - 0.25) < 1e-9, est["verify"]
+
+    # verify start records what the verifiers read: final evidence of OK/Flaky cases, no video/trace, plus db-diff/
+    run = f / "run-4"; ev = run / "report/evidence"
+    for tc, files in {"TC-buy-0001": {"screenshot.png": 10, "db-after.json": 2048, "video.webm": 9999, "attempt1-x.png": 5},
+                      "TC-buy-0002": {"screenshot.png": 10}}.items():
+        (ev / tc).mkdir(parents=True)
+        for name, size in files.items():
+            (ev / tc / name).write_bytes(b"x" * size)
+    final = lambda tc, names: [{"file": n, "attempt": "attempt1" if n.startswith("attempt1-") else "final"} for n in names]
+    (run / "results.json").write_text(json.dumps({"cases": [
+        {"id": "TC-buy-0001", "execution_status": "Flaky",
+         "evidence": final("TC-buy-0001", ["screenshot.png", "db-after.json", "video.webm", "attempt1-x.png"])},
+        {"id": "TC-buy-0002", "execution_status": "NG", "evidence": final("TC-buy-0002", ["screenshot.png"])}]}))
+    (run / "db-diff").mkdir(); (run / "db-diff/TC-buy-0001.json").write_bytes(b"x" * 1024)
+    quiet(estimate.main, ["mark", str(run), "verify", "start", "agents=1"])
+    _, out = quiet(estimate.main, ["mark", str(run), "verify", "end"])
+    load = json.loads((run / "timing.json").read_text())["verify"]["load"]
+    assert load == {"cases": 1, "images": 1, "text_kb": 2, "db_diff_kb": 1}, load
+    assert "read: 1 cases, 1 images, 2 KB text, 1 KB db-diff" in out, out
     print("ok")
 
 

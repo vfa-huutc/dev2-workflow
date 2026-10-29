@@ -6,7 +6,7 @@ argument-hint: <feature> [spec file] [--code <ticket> [module]]
 
 # qa-flow
 
-Read `PLUGIN/docs/conventions.md` first (and `PLUGIN/docs/local-workflow.md` when the feature has an engine task). Input:
+Read `PLUGIN/docs/conventions.md` (skip if already in context this session) first (and `PLUGIN/docs/local-workflow.md` when the feature has an engine task). Input:
 feature slug (+ spec path on first run, + new spec file when the client sent a new version), optionally
 `--code <ticket> [module]`. Resolve WS (conventions); no workspace for this repo → run `dev2-workflow:setup` first.
 
@@ -62,7 +62,9 @@ Do what `next` says:
 
 At every stop: print the **Outputs** block of everything produced so far (conventions), make sure the step recorded its
 state (`status.py set`; engine on: also show goal, baseline revision, next action and unresolved or deferred work), and
-tell the dev exactly what you are waiting for and how to resume (`/dev2-workflow:qa-flow <feature>`). Never skip a
+tell the dev exactly what you are waiting for and how to resume: `/clear`, then `/dev2-workflow:qa-flow <feature>` — the
+router rebuilds the state from files, so a clean context loses nothing and the next steps stop carrying this one's spec
+dumps, cases and tool output. Never skip a
 checkpoint on your own, and never publish (deploy) without the dev's explicit OK in this conversation. Never change
 expected behavior merely to pass a test. Engine on: retain every question id (withdraw/reopen only through
 `retire-question` / `reinstate-question` with actor, reason and current revision); after a baseline change, refresh

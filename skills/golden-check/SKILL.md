@@ -7,7 +7,7 @@ argument-hint: freeze <feature> <manual.xlsx> <sheet> [rows] | run [case] | list
 
 # golden-check
 
-Read `PLUGIN/docs/conventions.md` first (PLUGIN = two directories above this skill's base directory). Resolve WS. Golden
+Read `PLUGIN/docs/conventions.md` (skip if already in context this session) first (PLUGIN = two directories above this skill's base directory). Resolve WS. Golden
 cases live in `WS/golden/<case>/` (outside git: they hold the client spec and the manual test cases); `<case>` defaults to
 the feature slug. A run works in the scratch feature `WS/qa/_golden-<case>/`, recreated each time.
 

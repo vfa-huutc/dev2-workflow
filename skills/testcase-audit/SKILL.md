@@ -5,7 +5,7 @@ description: Independently audit generated test cases against the original spec 
 
 # testcase-audit
 
-Read `PLUGIN/docs/conventions.md` first.
+Read `PLUGIN/docs/conventions.md` (skip if already in context this session) first.
 Use explicit TASK, current baseline revision and finalized artifact paths from engine `resume`.
 If cases are not finalized, ingest/finalize first. Resolve the original spec/dump/source paths from the current
 `task.json.inputs.spec` snapshot; never hardcode `spec/dump/sheets/` after a spec update. An imported set with no spec:

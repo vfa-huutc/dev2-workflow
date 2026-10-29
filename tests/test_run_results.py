@@ -301,7 +301,51 @@ def main():
         run_results.report(rp, None, [d / "missing.xlsx"]); raise AssertionError("missing attachment accepted")
     except ValueError as e:
         assert "no such file" in str(e)
+    db_diff_cases()
     print("ok")
+
+
+def db_diff_cases():
+    """dbdiff: before/after snapshots paired by sql + params, reduced to added / removed / changed rows."""
+    d = Path(tempfile.mkdtemp(prefix="dev2-dbdiff-")).resolve()
+    snap = lambda name, sql, rows, params=None: {"name": name, "contentType": "application/json", "body": base64.b64encode(
+        json.dumps({"sql": sql, "params": params or {}, "rows": rows}).encode()).decode()}
+    orders = "SELECT * FROM orders WHERE user_id = @u"
+    before = [{"id": 1, "status": 0, "qty": 2}, {"id": 2, "status": 0, "qty": 1}, {"id": 3, "status": 1, "qty": 5}]
+    after = [{"id": 1, "status": 2, "qty": 2}, {"id": 3, "status": 1, "qty": 5}, {"id": 4, "status": 0, "qty": 7}]
+    report = {"suites": [{"specs": [
+        {"title": "TC-db-0001 diff", "tests": [{"status": "expected", "annotations": [], "results": [res("passed", [("EXP: Saved", False)], [
+            snap("db-before", orders, before, {"u": 9}), snap("db-before", "SELECT * FROM mails", []),
+            snap("db-after", orders, after, {"u": 9}), snap("db-after", "SELECT * FROM logs", [{"id": 1}])])]}]},
+        {"title": "TC-db-0002 ng", "tests": [{"status": "unexpected", "annotations": [], "results": [res("failed", [("EXP: Saved", True)], [
+            snap("db-before", orders, before), snap("db-after", orders, after)])]}]},
+        {"title": "TC-db-0003 no snapshots", "tests": [{"status": "expected", "annotations": [], "results": [res("passed", [("EXP: Saved", False)])]}]},
+    ]}]}
+    run = d / "run-1"; run.mkdir()
+    (run / "pw-report.json").write_text(json.dumps(report))
+    (d / "cases.json").write_text(json.dumps({"cases": [{"id": f"TC-db-000{i}", "small": s, "expected": ["Saved"]}
+                                                        for i, s in ((1, "diff"), (2, "ng"), (3, "no snapshots"))]}))
+    with contextlib.redirect_stdout(io.StringIO()):
+        run_results.collect(run, d / "cases.json")
+        assert run_results.main(["dbdiff", str(run)]) is None
+    # only OK/Flaky cases with snapshots get a diff
+    assert sorted(f.name for f in (run / "db-diff").iterdir()) == ["TC-db-0001.json"]
+    got = json.loads((run / "db-diff/TC-db-0001.json").read_text())
+    res1 = next(c for c in json.loads((run / "results.json").read_text())["cases"] if c["id"] == "TC-db-0001")
+    assert got["result_revision"] == res1["result_revision"]
+    [t] = got["tables"]
+    assert t["params"] == {"u": 9} and t["before"]["rows"] == 3 and t["after"]["rows"] == 3 and t["unchanged"] == 1, t
+    assert t["changed"] == [{"key": {"id": 1}, "before": {"status": 0}, "after": {"status": 2}}], t["changed"]
+    assert t["added"] == [{"id": 4, "status": 0, "qty": 7}] and t["removed"] == [{"id": 2, "status": 0, "qty": 1}], t
+    assert sorted(u["sql"] for u in got["unpaired"]) == ["SELECT * FROM logs", "SELECT * FROM mails"], got["unpaired"]
+    # a diff is only made from intact evidence
+    (run / "report/evidence/TC-db-0001" / t["after"]["file"]).write_text("{}")
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_results.db_diff(run)
+        raise AssertionError("changed evidence accepted")
+    except ValueError as e:
+        assert "evidence missing or changed" in str(e), e
 
 
 if __name__ == "__main__":

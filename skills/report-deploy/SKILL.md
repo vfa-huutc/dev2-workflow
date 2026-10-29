@@ -5,7 +5,7 @@ description: Build the HTML report for a test run, write results back into the t
 
 # report-deploy
 
-Read `PLUGIN/docs/conventions.md` first. Input: the run dir (default: latest `qa/<feature>/run-*`). No run with a
+Read `PLUGIN/docs/conventions.md` (skip if already in context this session) first. Input: the run dir (default: latest `qa/<feature>/run-*`). No run with a
 `results.json` → `/dev2-workflow:test-run` first. A run whose `results.json` has no `verifier` block (verdicts never
 applied) → its OKs are unverified: `status.py run … deployed` refuses it; apply the verdicts first.
 
