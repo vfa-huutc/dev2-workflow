@@ -5,7 +5,7 @@ description: Set up dev2-workflow for the project repo it is run in - inspects t
 
 # setup
 
-Read `PLUGIN/docs/conventions.md` first (PLUGIN = two directories above this skill's base directory).
+Read `PLUGIN/docs/conventions.md` (skip if already in context this session) first (PLUGIN = two directories above this skill's base directory).
 Run it from a project repo. WS = the workspace outside git (see conventions; default `<repo parent>/dev2-workspace/<repo-name>/`,
 confirm with the dev). The only repo write is the Playwright package `<tests.repo>/tests/e2e-playwright/` (see `PLUGIN/docs/tests-in-repo.md`). Re-running is safe: show a diff and ask before overwriting any file.
 Record `git status --short` of every repo involved now; it must be the same at the end of setup.

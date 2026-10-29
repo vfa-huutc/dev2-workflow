@@ -5,7 +5,7 @@ description: Run the approved test cases of a feature locally - fresh DB from a 
 
 # test-run
 
-Read `PLUGIN/docs/conventions.md` and the project profile `qa/profile.md` (and `PLUGIN/docs/local-workflow.md` for an
+Read `PLUGIN/docs/conventions.md` (skip if already in context this session) and the project profile `qa/profile.md` (and `PLUGIN/docs/local-workflow.md` for an
 engine-tracked feature). Record `git status --short` of every repo in `config.repos` before starting; check it is
 unchanged at the end (step 7). Keep previous runs and their evidence immutable.
 Legacy feature (no `task.json`): needs `qa/<feature>/cases.json` (generated and approved after the audit, or imported

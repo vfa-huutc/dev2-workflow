@@ -5,11 +5,12 @@ description: Analyze a client spec (Excel, PDF, Word, Markdown, Figma, wiki page
 
 # spec-analyze
 
-Read `PLUGIN/docs/conventions.md` first (PLUGIN = two directories above this skill's base directory).
+Read `PLUGIN/docs/conventions.md` (skip if already in context this session) first (PLUGIN = two directories above this skill's base directory).
 
-Input: spec path, feature slug, explicit TASK workspace and optional sheet names. Resolve only missing values.
-No task → initialize documents-only via setup; no source repo, app or DB is needed. Use the engine commands in
-`PLUGIN/docs/local-workflow.md`; paths below are working documents inside WS, not an approval source.
+Input: spec path, feature slug and optional sheet names. Resolve only missing values. No source repo, app or DB is needed.
+Engine on (`qa/<feature>/task.json` = TASK; config `engine: true` without a task yet → initialize it documents-only via
+setup): use the engine commands in `PLUGIN/docs/local-workflow.md`; paths below are working documents inside WS, not an
+approval source. Engine off: skip every engine step below; `status.py set` is the record.
 
 **Resume after screenshots** (`analysis.md` present and the dev added screenshots): keep the dump and the sheet
 pick at the top of `analysis.md` — do not re-ask it. Read the screenshots now in `spec/images/`, analyse only the areas

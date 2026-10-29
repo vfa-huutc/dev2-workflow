@@ -1,62 +1,16 @@
 # dev2-workflow conventions (read by every skill)
 
 `PLUGIN` = the plugin root (two directories above any skill's base directory).
-Read `PLUGIN/docs/local-workflow.md` for the current CLI and payload contracts. Skills orchestrate work; the core enforces
-state and artifact gates. Merely reading or invoking a skill is not permission to install, log in, start a service, use
-another repo, or run a real application. Honor the user's scope and secret-file policy.
+Skills orchestrate work; the core enforces state and artifact gates. Merely reading or invoking a skill is not permission
+to install, log in, start a service, use another repo, or run a real application. Honor the user's scope and secret-file policy.
+Read this file once per session: a skill invoked after another one in the same session skips it when it is already in context.
 
-## Current task contract
+## Engine tasks (opt-in)
 
-- The task engine is **opt-in** per project (`engine: true` in the config, `setup --engine`); without it a feature runs
-  on `status.json` alone. With it, `init --goal <analyze|cases|verify|change>` defaults to mode `managed-local` (the
-  runtime setup prepared); `--mode documents-only` is the no-app option. A missing runtime capability blocks that action
-  only, not analysis/case generation. Do not auto-install missing packages; report the requirement.
-- `TASK` is an **explicit absolute task workspace** (normally `WS/qa/<feature>`). Every engine command uses
-  `uv run PLUGIN/scripts/workflow_cli.py --workspace TASK <command>`. No implicit cwd/global project selection.
-- `init <feature> --goal <goal> --mode <mode>` creates a task; `resume` returns `next_action`, baseline revision,
-  outputs, unresolved questions and case/context revisions. Show this compact decision summary at each stop.
-- `task.json`, content-addressed `snapshots/` and finalized `artifacts/<baseline_revision>/` are authoritative.
-  Legacy `status.json` may be a display/export only: never use it to authorize a run or carry approval forward.
-- Ingest new spec, late/partial answers and edited cases **at any state**, before routing. Partial answers stay unresolved;
-  a task that has never had questions can proceed without that checkpoint. Retain every existing question ID; use
-  `retire-question` with an exact baseline, actor and reason to withdraw/supersede, and `reinstate-question` to reopen.
-  A recorded run directory that was lost or cannot be repaired is withdrawn with `retire-run` (actor, reason): its
-  cases wait for a new selection and never count as OK again. Assumption flags still need approval.
-  Ingest changes invalidates readiness; use `resume` afterwards. Each new input revision requires current case edits or
-  a new keep decision, even when an intermediate spec was never finalized.
-- After **every** cases mutation, including audit fixes and assumption changes: ingest cases and questions as needed,
-  ingest coverage as `{"text":"…n/a reasons…"}`, then `finalize`. It validates IDs/links/coverage and regenerates trace
-  and Excel in a revision-specific artifact folder. Do not hand-edit that output or update only Excel.
-- Spec input identifies the selected version and lists copied source/dump/image files in `sources` as TASK-relative
-  paths. Ingest pins each file's content hash; those files must be inside TASK. Audit resolves the current `inputs.spec`
-  snapshot, never a hardcoded dump or whichever filename sorts last. Source drift requires re-ingestion before approval,
-  finalize, run acceptance or closure. Normalized items remain hashed even if `sources` is omitted; do not describe that
-  weaker input as byte-verified against an original file. Unresolved formulas/missing visuals remain explicit limitations.
-- Approval: `approve <analysis|audit|assumptions> --actor <human> --revision <baseline_revision>`; audit additionally
-  requires `--evidence <audit.json>`. Approval is for the displayed revision only. A changed baseline needs a new decision.
-  Audit JSON has `schema_version:1`, `baseline_revision`, `source_spec_revision`, an independent `author`, and
-  `findings:[{"disposition":"resolved|accepted","reason":"…"}]`. Keep detailed Markdown alongside it if useful.
-- Before any authorized runner: `plan --scope <affected|changed|full> [--budget-seconds N]`; use its selected IDs and
-  `selection_id`, `baseline_revision`, case revisions exactly. Unknown impact expands regression; no silent omissions.
-- After collection and independent v2 verdicts, `record-run <run_dir>` validates provenance/evidence. Budget exhaustion
-  is incomplete. `close --actor <human>` is a **local** gate; exports/results do not depend on publication. See
-  `local-workflow.md` for impact, triage, proposal/review, retest and manual evidence intake.
-  Verdict/metadata-only updates preserve execution order. Changed local execution/evidence yields `reconcile_run`;
-  inspect/repair and record again before proceeding. Never use manual OK to conceal an unreconciled run.
-- Impact uses an explicitly supplied module/dependency map with local evidence; it is not an automatic scan of source
-  repositories. Unknown mappings remain visible and expand the selection rather than implying complete impact coverage.
-  Patch review binds a retest of primary, downstream and smoke cases; old downstream OK cannot close an issue.
-  A changed baseline needs new proposal/patch reviews and retest. Removed primary cases use explicit `retire-issue`;
-  obsolete smoke selection uses `configure-selection`. Both record actor/reason/revision; neither silently drops work.
-  With every case obsolete, `review_retired_scope` requires `approve no-cases` and exact-baseline scope evidence before
-  closure. Delivery explicitly states no applicable cases and no test execution claim; it is not a successful test run.
-- Workbook revision/history metadata lives in a sidecar `<workbook>.dev2-meta.json` next to the workbook in WS, never
-  inside a file a client receives (a workbook from an earlier build that carries a hidden `_dev2_meta` sheet is read
-  once and the sheet dropped on the next save). Stale results retain human cells and
-  comments; raw workbook COUNTIF totals are not proof of current passes. Changed Q&A content keeps answers visible as
-  `Needs reconfirmation`; `reconfirmed_revision` must match before an old answer can close the new question.
-  Q&A hashes use canonical multilingual fields, not Excel display text. Preserve non-column fields (`items`,
-  `resolution`, `retirement`) by merging reader output into the original JSON by ID.
+The task engine is **opt-in** per project (`engine: true` in the config, `setup --engine`). Without it a feature runs on
+`status.json` alone and `PLUGIN/docs/local-workflow.md` does not apply — do not read it. Only when the feature has
+`qa/<feature>/task.json` (TASK), read `PLUGIN/docs/local-workflow.md` (its "Task contract" section first): CLI,
+approvals, ingest/finalize, plan/record-run, issues and closure.
 
 ## Legacy project integration paths
 

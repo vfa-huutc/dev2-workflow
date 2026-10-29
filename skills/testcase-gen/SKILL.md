@@ -5,7 +5,7 @@ description: Generate or update test cases in the team Excel format (Testcase_te
 
 # testcase-gen
 
-Read `PLUGIN/docs/conventions.md` and `qa/profile.md` ("Test case style") if supplied. Use explicit TASK and current
+Read `PLUGIN/docs/conventions.md` (skip if already in context this session) and `qa/profile.md` ("Test case style") if supplied. Use explicit TASK and current
 spec/questions/cases snapshots; documents-only needs no runtime setup. If `config.testcase_reference` is set
 (a golden check passes its own `reference.xlsx` instead), dump it and read its example sheets so the wording matches:
 `uv run PLUGIN/scripts/spec_xlsx.py <config.testcase_reference> qa/<feature>/spec/ref-dump`

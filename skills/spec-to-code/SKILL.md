@@ -7,7 +7,7 @@ argument-hint: [old-spec] [new-spec] <ticket-id> [module] [--qa [old-qa] new-qa]
 
 # spec-to-code
 
-Read `PLUGIN/docs/conventions.md` first (PLUGIN = two directories above this skill's base directory). This is the one
+Read `PLUGIN/docs/conventions.md` (skip if already in context this session) first (PLUGIN = two directories above this skill's base directory). This is the one
 dev2-workflow skill that changes application code, so the dev's code-change rules (tests, lint, build, review) apply in
 full — except a rule that commits, pushes or opens a PR by itself: that waits for the dev's explicit ask (conventions
 "Never commit without the dev's permission"). The dev commits, pushes and opens the PR: the run ends with uncommitted

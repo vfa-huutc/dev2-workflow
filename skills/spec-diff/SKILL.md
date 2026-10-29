@@ -5,7 +5,7 @@ description: Compare a new spec version against the previous one for a feature, 
 
 # spec-diff
 
-Read `PLUGIN/docs/conventions.md` and an available `qa/profile.md`. Resolve WS/TASK explicitly; source copies stay inside TASK.
+Read `PLUGIN/docs/conventions.md` (skip if already in context this session) and an available `qa/profile.md`. Resolve WS/TASK explicitly; source copies stay inside TASK.
 
 Input: feature slug, explicit TASK, new spec file, and which sheet replaces which (e.g. `…_v1.4` → `…_v1.5`; ask if unclear).
 Resolve the old spec and source paths from TASK's current `inputs.spec` snapshot; no spec snapshot in TASK → this is a
