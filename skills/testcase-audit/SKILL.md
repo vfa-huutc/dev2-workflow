@@ -24,16 +24,27 @@ audit against the screens and code the dev names, and say so in `audit.md`.
      `qa/<feature>/audit-<nn>.md` (01, 02 …); then join them in order with `cat audit-??.md > audit.md` (never rewrite them).
 2. Give it revision-specific output paths inside TASK for `audit.md` and approval evidence `audit.json`; the agent writes its findings itself (never paste or
    paraphrase them), grouped: Missing cases · Wrong expected · Not traceable to spec ·
-   Duplicates · Checklist gaps · Coverage rules (boundary trio, negatives, edges, n/a disagreements) · Proposed checklist additions. Each finding: case id or spec ref, evidence (quoted cell), fix.
+   Duplicates · Checklist gaps · Coverage rules (boundary trio, negatives, edges, n/a disagreements) · Proposed checklist additions · Dropped. Each finding: case id or spec ref, evidence (quoted cell), fix.
+   A finding without a quote is a defect of the report, not of the cases: do not apply it; tell the dev and re-dispatch
+   the auditor if there are more than a few.
 3. **Checkpoint 2**: show the dev the summary in two lists — **defects** (wrong expected, wrong ref, missing case for an
    item in scope, coverage-rule gaps) first, then **scope proposals** (cases for behaviour outside `scope.md` or only
-   in code) — and the auditor's "needs code knowledge" items as questions for `qa.json`, not fixes. Apply only the fixes
+   in code) — and the auditor's "needs code knowledge" items as questions for `qa.json`, not fixes. Show the
+   `Kept / Dropped` line; the dev may open `## Dropped` and promote an item, which then needs its quote. Apply only the fixes
    they accept in `cases.json` (testcase-gen rules: new cases take the next free id, with `kind` and `trace`; removed →
    `obsolete`), then run testcase-gen steps 4–5 — coverage gate, Excel write/finalize, `trace.json` `tc` — so a case added
    here shows in the report's coverage and in the affected cases of a code change. Add accepted checklist items to
    `qa/common-cases.md`.
    After **every** accepted case fix, ingest cases/questions/coverage and finalize; never leave trace/coverage at the
    pre-audit version. A new baseline requires a fresh independent check/attestation of that exact revision.
+   **Lessons → checks.** For every accepted defect, append one line to `WS/qa/lessons.md` (create it with a header):
+   `date | feature | category | pattern (one generic line, no project data) | case/finding ref`. Before appending, look
+   for the same pattern from another feature. Seen in 2+ features → propose, in this order, and stop for the dev:
+   (a) a rule a script can check — write it as a plugin change request in `WS/qa/plugin-requests.md` (what
+   `tc_xlsx.py coverage` or the auditor should test, with the two examples);
+   (b) else a line in `qa/common-cases.md`;
+   (c) only if neither fits, a sentence in `qa/profile.md`.
+   Mark the lesson line `→ check | → checklist | → profile | rejected` with the dev's decision, so it is not proposed again.
 4. Approval evidence must be JSON:
    `{"schema_version":1,"baseline_revision":"…","source_spec_revision":"…","author":"independent reviewer",
    "findings":[{"disposition":"resolved|accepted","reason":"evidence or explicit acceptance reason"}]}`.

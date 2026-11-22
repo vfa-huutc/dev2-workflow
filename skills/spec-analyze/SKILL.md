@@ -8,7 +8,7 @@ description: Analyze a client spec (Excel, PDF, Word, Markdown, Figma, wiki page
 Read `PLUGIN/docs/conventions.md` first (PLUGIN = two directories above this skill's base directory).
 
 Input: spec path, feature slug, explicit TASK workspace and optional sheet names. Resolve only missing values.
-No task → initialize documents-only via setup; no source repo, app or DB is needed. Use the engine commands in
+Engine on and no task → initialize documents-only via setup; engine off → legacy `status.json`; no source repo, app or DB is needed. Use the engine commands in
 `PLUGIN/docs/local-workflow.md`; paths below are working documents inside WS, not an approval source.
 
 **Resume after screenshots** (`analysis.md` present and the dev added screenshots): keep the dump and the sheet
@@ -47,6 +47,12 @@ they cover (step 5: their items, `image: provided`), add new items, then step 7.
    **not** a requirement — list it under `## Unclear` as a question ("the code does X; is that intended?"). Agree the
    scope with the dev (which endpoints / screens, in or out) and write it to `qa/<feature>/scope.md` (in scope / out of scope lists);
    the auditor gets that file. Any feature may have one; with no client spec it is required.
+   **From dm-plan** (`plans/<slug>/specs/F-nn.md`; also a "No client spec" feature): skip the step 3 pick — the
+   inputs are the spec and its `F-nn-sources/`. Its `Scope` section is the scope the DM approved — write it to
+   `scope.md` and only show it, do not ask again. Copy the spec and every file in `F-nn-sources/` into `spec/` (docNo
+   01 = the spec, then the sources); its `Client quotes` cite those files by title, so map them to your docNos at the top
+   of `analysis.md`. List its `Open questions` under `## Unclear` as `plan:Q-nnn — already with the client, do not ask`;
+   its `Answered questions` are requirements, cited as `plan:Q-nnn`.
 5. **Write `analysis.md`**: per spec item `S-<sheetNo>-<nn>` (PDF: `S-<pageNo>-<nn>`, Markdown/text: `S-<docNo>-<nn>`): title, source ref (sheet + cells),
    type `UI | API | Batch | Native` (native mobile app screens), flow/steps, inputs & params, DB tables (read/write, keys), branches & conditions, error codes + exact messages,
    external calls & retries. End with `## Visuals` (each: `image: provided|missing`) and `## Unclear` (raw notes for qa-questions).

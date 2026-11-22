@@ -18,7 +18,10 @@ ingested at any stage, including after audit, run or closure. Do not wait for th
    `no` (next `Q-nnn`), `target` (batch/screen + version), `spec_ref` (sheet + cells), `type`
    (Unclear | Contradiction | Missing | Confirm assumption), `question` = `{lang: text}` for every language in
    `config.language.docs` (client language first, full; others one line),
-   `assumption` (our tentative reading so the client can answer "OK"), `priority` (High = blocks test cases).
+   `assumption` (our tentative reading so the client can answer "OK"), `priority` `High | Mid | Low` (High = blocks test cases). A
+   `## Unclear` line marked `plan:Q-nnn` (already with the client through the DM plan) is not asked again: write its
+   mirror question as conventions "IDs" says. `spec_ref` of a feature from a DM plan: the client quote's date and
+   document title, or 「計画Q&A Q-nnn」 — never the plan file or `plan:` notation.
    One question per row, one fact per question. Do not ask what the spec already answers.
 2. **Client-language review pass**: re-read every question as a native business reader of `config.language.client`:
    natural, polite register for a client, no word order carried over from the team's language, spec terms copied
@@ -30,7 +33,8 @@ ingested at any stage, including after audit, run or closure. Do not wait for th
    Keep every previously ingested Q ID; withdrawal/supersession uses engine `retire-question` with actor,
    reason and current baseline (plus `--superseded-by` for an existing active successor). Retain its answer/history.
 5. Print the **Outputs** block (conventions): `QA_<feature>.xlsx`, `qa.json`.
-6. **Checkpoint 1**: tell the dev the file is ready for a PM / native-speaker skim and to send it. They may continue to
+6. **Checkpoint 1**: tell the dev the file is ready for a PM / native-speaker skim and to send it. Legacy feature: when
+   the dev continues with questions still Open, `uv run PLUGIN/scripts/status.py set qa/<feature> qa-questions testcase-gen`. They may continue to
    testcase-gen with questions still Open (cases become assumptions). Before run/closure, record the human's assumptions
    approval against the exact finalized baseline through the engine; never infer that approval from a stale message.
 **No questions** (the spec answers everything): write no file, say so and go on to `/dev2-workflow:testcase-gen` — there is

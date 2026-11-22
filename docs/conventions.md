@@ -80,6 +80,8 @@ package or interpreter and the dev has not allowed that for this action, stop an
 dev2-workflow.config.json          # per-project config — written by /dev2-workflow:setup
 qa/profile.md                    # project specifics: auth, extra checkpoints, native bridge, errors, data
 qa/common-cases.md               # project common-case checklist
+qa/lessons.md                    # testcase-audit: one line per accepted defect pattern, and what it became (check / checklist / profile / rejected)
+qa/plugin-requests.md            # testcase-audit: proposed script checks for the plugin, from patterns seen in 2+ features
 qa/docker-compose.db.yml         # local DB for the project's engine
 qa/restore-db.sh                 # only for engines without a built-in restore script: <container> <dump> <db_name> -> fresh restore, prints BACKUP_FINISH_DATE=
 qa/e2e.env                       # env for the repo's tests/e2e-playwright/ tests (found via ~/.dev2-workflow/projects.json)
@@ -104,6 +106,12 @@ qa/<feature>/
   run-<yyyymmdd-hhmm>/           # pw-report*.json, results.json, meta.json, verdicts*.json, fix-plan.md, notes.md, state.json, timing.json, report/
   dry-<group>/                   # test-run parallel authoring: one agent's dry runs (not a run; never read by status.py)
   code-review-<date>.md          # spec-to-code: the code-spec-reviewer's findings
+plans/<slug>/                    # dm-plan (a DM with no repo uses any folder outside git as WS)
+  knowledge-base/                # the DM's sources, in folders 01_meetings … 07_internal + links.md; never edited by the skill
+  sources.md                     # index: nn → path, sha256, kind, author, date, internal flag
+  extracts/<nn>.md  items.md  plan.md  qa.json  QA_<slug>.xlsx   # plan.md: Status line + a state per feature
+  specs/F-nn.md                  # approved features, input for spec-analyze (questions cited plan:Q-nnn)
+  specs/F-nn-sources/            # the knowledge-base files that F-nn quotes
 golden/<case>/                   # golden-check: inputs/ (frozen feature inputs), golden.json, case.json, history.jsonl
 qa/_golden-<case>/               # golden-check scratch feature, recreated every run
 ```
@@ -114,6 +122,12 @@ qa/_golden-<case>/               # golden-check scratch feature, recreated every
 
 - Spec item: `S-<sheetNo>-<nn>` (sheetNo from `spec/dump/index.json`), e.g. `S-06-03`.
 - Question: `Q-001`…
+- A question from a DM plan (`plans/<slug>/qa.json`) is cited `plan:Q-nnn` in a feature's files; a bare `Q-nnn` is
+  always the feature's own `qa.json`, so the two never clash. The engine ignores `plan:Q-nnn` in a trace. An **open**
+  plan question that the feature's cases depend on gets a mirror question in the feature's `qa.json`
+  (`type: Confirm assumption`, `upstream: "plan:Q-nnn"`, question text 「計画Q&AのQ-nnnと同じ件です。そちらでご回答済みであれば記入不要です。」
+  in the client's language); cases trace the mirror, so they are `assumption: true` and pass the assumptions approval.
+  When the plan answer arrives, copy it into the mirror (qa-questions Mode B).
 - Test case: `TC-<feature>-<nnnn>`, e.g. `TC-additional-buy-0012`. New cases take the next free number; changed cases keep theirs; removed cases get `"obsolete": true` (never deleted).
 
 ## JSON files (source of truth for the Excel files)
@@ -202,6 +216,10 @@ answers from the main session; provide source paths and exact machine identifier
 output to a file (`audit.json` plus optional `audit.md`, `<run>/verdicts.json`); apply it with a
 script (`run_results.py verdicts`) or as listed fixes the dev approves — never re-judge or hand-edit the verdicts.
 If the agent cannot be dispatched (no agent tool / it fails), stop and tell the dev; do not review inline instead.
+**Reviewer model**: when `config.review_model` is set (`opus` | `sonnet` | `haiku`), dispatch every agent above with that
+model; unset = the session's model. Pick a model other than the one that generated the work, so the reviewer does not
+share its blind spots. A change of `review_model` is a prompt change: run `/dev2-workflow:golden-check run` before and
+after and keep it only if recall and audit catch do not drop. Name the reviewer model in `audit.md` and verdicts.
 Do not claim dispatch compatibility or independence was tested merely because the host loaded the skill. Runtime
 verdicts must use schema v2 with matching run, case and result revisions; see `agents/expectation-verifier.md`.
 

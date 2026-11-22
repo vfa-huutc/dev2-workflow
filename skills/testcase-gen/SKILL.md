@@ -14,7 +14,7 @@ skipped: they predate the current spec, and every case comes from the spec, Q&A 
 environment data (URLs, accounts, PINs) as well.
 
 Inputs: current spec snapshot, `analysis.md`, `qa.json` (answers + open questions), optional project profile/common-case
-checklist (otherwise the plugin's generic checklist), finalized trace if available, existing `cases.json`
+checklist (otherwise the plugin's generic checklist `PLUGIN/templates/project/common-cases.md`; a `qa/common-cases.md` that still has `{{…}}` placeholders was never filled by setup — tell the dev and use `PLUGIN/templates/project/common-cases.md` items that apply), finalized trace if available, existing `cases.json`
 (if any), any `spec-diff-*.md` not yet applied. `qa.json` missing → generate without it (open points become assumption cases).
 
 **Existing test cases instead of generating** (a hand-written sheet from the team or client): import them —
