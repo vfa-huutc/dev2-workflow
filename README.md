@@ -5,6 +5,9 @@ for any VFA project. Running the automation with screenshots, videos and DB chec
 Q&A workbook and the independent audit are what make the run honest.
 Design: [docs/design.md](docs/design.md) · Conventions every step follows: [docs/conventions.md](docs/conventions.md).
 
+**New here? Start with a guide:** [for DMs](docs/guide-dm.md) (client ideas → plan → Q&A → specs) ·
+[for developers](docs/guide-dev.md) (install → setup → qa-flow → report).
+
 **Engine tracking (opt-in).** `setup --engine` (config `engine: true`) puts each feature under a deterministic local
 task engine: `qa/<feature>/task.json` records input revisions, approvals, run selections, verdicts, issues and local
 completion, and every gate is bound to an exact baseline revision ([Local workflow](docs/local-workflow.md)). There is
