@@ -114,7 +114,7 @@ class Workflow:
         spec = self.input(state, 'spec', {'items': []})
         questions = self.input(state, 'questions', {'questions': []})
         sids = set(SPEC_ID.findall(case.get('trace', '')))
-        qids = set(re.findall(r'\bQ-\d+\b', case.get('trace', '')))
+        qids = set(re.findall(r'(?<![\w:])Q-\d+\b', case.get('trace', '')))
         patches = sorted(i.get('retest', {}).get('revision', 'unbound:' + i['patch']['revision'])
                          for i in state['issues'].values()
                          if case['id'] in i.get('retest', {}).get('cases', i['cases'])
@@ -328,7 +328,7 @@ class Workflow:
             for c in active.values():
                 if c.get('kind') not in ('happy', 'edge', 'boundary', 'negative'):
                     raise ValueError('Case needs a valid coverage kind: ' + c['id'])
-                qids = set(re.findall(r'\bQ-\d+\b', c.get('trace', '')))
+                qids = set(re.findall(r'(?<![\w:])Q-\d+\b', c.get('trace', '')))
                 sids = set(SPEC_ID.findall(c.get('trace', '')))
                 qids |= {q['id'] for q in questions if sids.intersection(q.get('items', []))}
                 if qids - known_q.keys():

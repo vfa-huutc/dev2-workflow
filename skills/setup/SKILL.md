@@ -112,7 +112,7 @@ explicit reason and uses the engine's documents-only mode.
 - `dev2-workflow.config.json` — start from `PLUGIN/templates/project/dev2-workflow.config.json` (a known profile's own config if it has one):
   `project, profile, engine (true = task engine per feature, default false), language{client, docs}, spec_hints, repos, start_apps{<name>{repo, env, cmd, port, health, restore[], clock, node}},
   app_url, health_urls, browser{device, viewport, user_agent, locale, timezone}, db{type, source, compose, container, name,
-  restore | migrate, app_env, config_module, node, dump_hint, max_age_days}, tests{repo, dir}, testcase_template, testcase_layout, testcase_reference, batch{run, input_dir, output_dir, logs} | null,
+  restore | migrate, app_env, config_module, node, dump_hint, max_age_days}, tests{repo, dir}, testcase_template, testcase_layout, testcase_reference, review_model, batch{run, input_dir, output_dir, logs} | null,
   cloudflare{account_id, pages_project}, profile_settings{}`.
 - **Tests package in the repo**: `tests.repo` = the repo whose behaviour the tests verify (UI → FE repo, batch/API → BE repo;
   a feature with both UI and API cases → the FE repo, API cases use Playwright `request` against the BE),

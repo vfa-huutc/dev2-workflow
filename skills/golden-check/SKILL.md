@@ -46,7 +46,7 @@ hides rows too, so ask whether they are live cases; if not, strike them in a cop
    - a few extra cases, spot-checked: the manual set may simply lack them, so extra is not a defect by itself.
    Runs vary: a flagged regression is re-run once before blaming the change (the re-run is compared with the last good
    run). A drop the dev accepts as intended → score again with `--accept`, so that run becomes the baseline. Changes to `qa/common-cases.md` or
-   `qa/profile.md` move the score too; mention any since the previous run.
+   `qa/profile.md` move the score too, and so does `config.review_model`; mention any since the previous run.
    End with the **Outputs** block (conventions): `score.json`, `match*.json`, `history.jsonl`, `cases.json`, `audit.md`.
 
 ## list

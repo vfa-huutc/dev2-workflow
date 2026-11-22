@@ -57,17 +57,25 @@ Needs: `uv`, Node 20+, Docker (OrbStack/Docker Desktop), `wrangler` login to the
 |---|---|
 | `/dev2-workflow:setup` | **once per project**: inspects the repo, asks what code can't tell, generates config, `qa/profile.md`, auth/DB helpers, local DB, checklist; `--engine` opts into task-engine tracking per feature |
 | `/dev2-workflow:qa-flow <feature>` | whole flow, stops at checkpoints; one router (`status.py next`) — with the engine on it follows `task.json` (exact-revision approvals, verified results, local completion), otherwise `qa/<feature>/status.json`; add `--code <ticket>` to implement the spec in the app too (spec → cases → audit → code → run → report) |
+| `/dev2-workflow:dm-plan` | **step 0 for the DM**: client ideas from scattered sources → restated goal, features with scope/dependencies/size, decisions, risks, Q&A Excel; approved features hand off to `spec-analyze` |
 | `/dev2-workflow:spec-analyze` | spec → `analysis.md`, `trace.json`; asks for screenshots of images/shapes |
 | `/dev2-workflow:qa-questions` | Q&A Excel for client/PM in the client's language(s); re-run to read answers |
 | `/dev2-workflow:testcase-gen` | test cases in the team Excel format (stable `TC-` ids) |
-| `/dev2-workflow:testcase-audit` | independent audit vs the original spec + checklist |
+| `/dev2-workflow:testcase-audit` | independent audit vs the original spec + checklist; every finding quotes the spec (unproven ones are listed as Dropped); repeated defects go to `qa/lessons.md` and become checks |
 | `/dev2-workflow:test-run` | time estimate + optional speed-ups → fresh local DB (dev dump or migrate) → Playwright UI/API/batch (video, trace, DB, logs) → verifier |
 | `/dev2-workflow:report-deploy` | HTML report → Excel results → Cloudflare Pages (VFA, behind Basic Auth) |
 | `/dev2-workflow:spec-diff` | new spec version → changed items, impacted cases, new questions |
 | `/dev2-workflow:spec-to-code` | spec change → plan (`--plan`: approve it first; any open question always stops to ask) → app code on your branch → independent spec review → unit tests + the affected test cases → PR description (uncommitted) |
 | `/dev2-workflow:golden-check` | plugin regression: freeze a feature + a trusted manual test case sheet once, then re-run testcase-gen + audit after prompt changes and compare matched / missed / extra with the last run |
 
+**For DMs (planning from client ideas):** run `/dev2-workflow:dm-plan <slug>` once; it creates
+`<WS>/plans/<slug>/knowledge-base/` with folders (meetings, chat, email, client docs, designs, other, internal) and a
+checklist ([knowledge-base-template/README.md](skills/dm-plan/knowledge-base-template/README.md)). Drop every file there, run the same
+command again: you get `plan.md`, `QA_<slug>.xlsx` and, per approved feature, `specs/F-nn.md` for `spec-analyze`.
+Re-run whenever new files or client answers arrive; only new files are read.
+
 Each step also runs on its own; it names the step to run first when its input is missing. Common entry points:
+- **client ideas, no spec yet (DM)**: `dm-plan <slug>` → fill `knowledge-base/` → `dm-plan <slug>` again → per approved feature `spec-analyze plans/<slug>/specs/F-nn.md`;
 - **full flow from a spec**: `qa-flow <feature>` (or the steps in order);
 - **the team already has test cases**: `testcase-gen` → "Existing test cases" (`tc_xlsx.py import`, original file untouched), then `test-run`;
 - **only a Q&A list from a spec**: `spec-analyze` → `qa-questions`;
@@ -84,7 +92,7 @@ First run in a repo: `/dev2-workflow:setup`. Everything goes to a **workspace ou
 project matches one (each profile's `profile.md` says what it covers), otherwise writes the project's own `qa/profile.md` +
 helpers, and can offer them back as a new profile.
 
-Checkpoints (the flow stops and waits for you): screenshots of spec visuals · client/PM answers · audit approval ·
+Checkpoints (the flow stops and waits for you): DM plan (goal restated, plan review) · screenshots of spec visuals · client/PM answers · audit approval ·
 **latest dev DB dump** (or a fresh migrate) · local report preview before deploy · any extra checkpoint in the project's
 `qa/profile.md` (e.g. a stub URL for an external auth service).
 
@@ -129,7 +137,8 @@ VFA account id: `68ade6e915535e84a24015c51b90317b`. Never reuse existing Workers
 .claude-plugin/       plugin.json, marketplace.json
 skills/<step>/        one SKILL.md per command (generic — no project knowledge)
 profiles/<name>/      reusable client patterns: profile.md, helpers/, env.example, common-cases.md, config
-agents/               testcase-auditor, expectation-verifier, code-spec-reviewer, golden-matcher (independent reviewers)
+agents/               testcase-auditor, expectation-verifier, code-spec-reviewer, golden-matcher (independent reviewers;
+                      config `review_model` runs them on another model — measure with golden-check first)
 scripts/              workflow_cli.py · workflow.py · contracts.py · result_state.py · task_lifecycle.py (engine) · detect.py · spec_xlsx.py ·
                       spec_diff.py · qa_xlsx.py · tc_xlsx.py · cases_ts.py · run_results.py · estimate.py · status.py · golden_compare.py ·
                       restore_{mssql,mysql,postgres}.sh · deploy.sh · pw_lock.sh
