@@ -8,13 +8,12 @@ Design: [docs/design.md](docs/design.md) · Conventions every step follows: [doc
 **New here? Start with a guide:** [for DMs](docs/guide-dm.md) (client ideas → plan → Q&A → specs) ·
 [for developers](docs/guide-dev.md) (install → setup → qa-flow → report).
 
-**Videos** (English voice-over, 1080p; click to play in the browser · download copies on the [release page](https://github.com/vfa-huutc/dev2-workflow/releases/tag/videos-v1)):
+**Videos** (English voice-over, 1080p; click a picture to play it in the browser · download copies on the [release page](https://github.com/vfa-huutc/dev2-workflow/releases/tag/videos-v1)):
 
-| Video | Length | For |
+| Overview · 2:15 | dm-plan demo · 7:40 | Developer flow demo · 13:09 |
 |---|---|---|
-| [Overview](https://pub-4164d2fab581433ea8008647cb69a918.r2.dev/dev2-workflow-overview.mp4) | 2:15 | Everyone: the whole flow at a glance |
-| [dm-plan demo](https://pub-4164d2fab581433ea8008647cb69a918.r2.dev/dm-plan-demo.mp4) | 7:40 | DMs: a real `dm-plan` session, client ideas → plan → Q&A → spec |
-| [Developer flow demo](https://pub-4164d2fab581433ea8008647cb69a918.r2.dev/dev-flow-demo.mp4) | 13:09 | Developers: a real `qa-flow` session, spec → test cases → audit → run → report |
+| [![Overview](docs/videos/overview.jpg)](https://pub-4164d2fab581433ea8008647cb69a918.r2.dev/dev2-workflow-overview.mp4) | [![dm-plan demo](docs/videos/dm-plan-demo.jpg)](https://pub-4164d2fab581433ea8008647cb69a918.r2.dev/dm-plan-demo.mp4) | [![Developer flow demo](docs/videos/dev-flow-demo.jpg)](https://pub-4164d2fab581433ea8008647cb69a918.r2.dev/dev-flow-demo.mp4) |
+| Everyone: the whole flow at a glance | DMs: a real `dm-plan` session, client ideas → plan → Q&A → spec | Developers: a real `qa-flow` session, spec → test cases → audit → run → report |
 
 **Engine tracking (opt-in).** `setup --engine` (config `engine: true`) puts each feature under a deterministic local
 task engine: `qa/<feature>/task.json` records input revisions, approvals, run selections, verdicts, issues and local
