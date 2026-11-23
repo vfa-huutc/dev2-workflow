@@ -346,5 +346,5 @@ No. Plan files follow your language, the Q&A follows the client's language(s), a
 
 ---
 
-*Overview video and full tutorial: ask the team for `dev2-workflow-overview.mp4` (2 min) and
-`dev2-workflow-tutorial.mp4` (7 min). For the developer side, see [guide-dev.md](guide-dev.md).*
+*Videos: [overview](https://github.com/vfa-huutc/dev2-workflow/releases/download/videos-v1/dev2-workflow-overview.mp4) (2:15) · [dm-plan demo](https://github.com/vfa-huutc/dev2-workflow/releases/download/videos-v1/dm-plan-demo.mp4) (7:40).
+For the developer side, see [guide-dev.md](guide-dev.md).*

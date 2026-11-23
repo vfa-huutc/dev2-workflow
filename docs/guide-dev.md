@@ -366,5 +366,4 @@ MSSQL, MySQL and Postgres are built in; others work through a project helper tha
 
 ---
 
-*Overview video and full tutorial: ask the team for `dev2-workflow-overview.mp4` (2 min) and
-`dev2-workflow-tutorial.mp4` (7 min).*
+*Videos: [overview](https://github.com/vfa-huutc/dev2-workflow/releases/download/videos-v1/dev2-workflow-overview.mp4) (2:15) · [developer flow demo](https://github.com/vfa-huutc/dev2-workflow/releases/download/videos-v1/dev-flow-demo.mp4) (13:09).*
