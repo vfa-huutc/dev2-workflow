@@ -346,5 +346,5 @@ No. Plan files follow your language, the Q&A follows the client's language(s), a
 
 ---
 
-*Videos: [overview](https://github.com/vfa-huutc/dev2-workflow/releases/download/videos-v1/dev2-workflow-overview.mp4) (2:15) · [dm-plan demo](https://github.com/vfa-huutc/dev2-workflow/releases/download/videos-v1/dm-plan-demo.mp4) (7:40).
+*Videos: [overview](https://pub-4164d2fab581433ea8008647cb69a918.r2.dev/dev2-workflow-overview.mp4) (2:15) · [dm-plan demo](https://pub-4164d2fab581433ea8008647cb69a918.r2.dev/dm-plan-demo.mp4) (7:40).
 For the developer side, see [guide-dev.md](guide-dev.md).*
