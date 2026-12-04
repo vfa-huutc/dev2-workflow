@@ -55,7 +55,6 @@ never commits, pushes or opens a PR unless your latest message asks for it.
 @vitalify.asia account on the **VFA** Cloudflare org (ask your manager for rights).
 
 ```bash
-gh auth login && gh auth setup-git          # the repo is private; or an SSH key in ssh-agent
 claude plugin marketplace add vfa-huutc/dev2-workflow
 claude plugin install dev2-workflow@vfa-qa
 ```

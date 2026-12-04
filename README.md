@@ -26,10 +26,7 @@ Plugin scripts run with `uv run`; the first run of one fetches its declared Pyth
 
 ## Install (each dev, once)
 
-The repo is private: git must reach it without a prompt (installs and background updates never ask for a password).
-
 ```bash
-gh auth login && gh auth setup-git          # or an SSH key loaded in ssh-agent
 claude plugin marketplace add vfa-huutc/dev2-workflow
 claude plugin install dev2-workflow@vfa-qa
 ```
@@ -42,7 +39,7 @@ fall back to HTTPS). Manual update: `claude plugin update dev2-workflow@vfa-qa`,
 `plugin.json` deliberately has **no `version`**: the version is the commit SHA, so every pushed commit reaches users.
 (A pinned version would hide every commit until the number changes.)
 
-For a whole team, the project's `.claude/settings.json` can declare it (each dev still needs git access and accepts the
+For a whole team, the project's `.claude/settings.json` can declare it (each dev accepts the
 folder's trust prompt once):
 
 ```json
