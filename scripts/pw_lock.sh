@@ -9,7 +9,8 @@ WS=${1:?WS}; shift
 LOCK="$WS/qa/.stack-lock"
 until mkdir "$LOCK" 2>/dev/null; do
   holder=$(cat "$LOCK/pid" 2>/dev/null || true)
-  if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$LOCK"; continue; fi
+  if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null &&
+     [[ "$(cat "$LOCK/pid" 2>/dev/null)" == "$holder" ]]; then rm -rf "$LOCK"; continue; fi
   sleep 2
 done
 echo $$ > "$LOCK/pid"
