@@ -9,9 +9,9 @@ done
 wait
 # every start is followed by its own end: no two commands held the stack at once
 paste -d' ' - - < "$ws/log" | awk '$2 != $4 { bad = 1 } END { exit bad }' || { echo "FAIL: commands overlapped"; cat "$ws/log"; fail=1; }
-[[ ! -e "$ws/qa/.stack-lock" ]] || { echo "FAIL: lock left behind"; fail=1; }
+[[ ! -e "$ws/qa/.stack.lock" ]] || { echo "FAIL: lock left behind"; fail=1; }
 "$here/scripts/pw_lock.sh" "$ws" bash -c 'exit 7'; [[ $? == 7 ]] || { echo "FAIL: exit code not passed"; fail=1; }
-mkdir "$ws/qa/.stack-lock"; echo 999999 > "$ws/qa/.stack-lock/pid"  # holder killed with -9
+echo 999999 > "$ws/qa/.stack.lock"  # holder killed with -9
 out=$(perl -e "alarm 10; exec @ARGV" "$here/scripts/pw_lock.sh" "$ws" echo took-over 2>&1) && [[ "$out" == took-over ]] || { echo "FAIL: dead holder's lock not taken over"; fail=1; }
 [[ $fail == 0 ]] && echo ok
 exit $fail

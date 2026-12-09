@@ -6,13 +6,12 @@
 set -uo pipefail
 WS=${1:?WS}; shift
 [[ $# -gt 0 ]] || { echo "usage: pw_lock.sh <WS> <command…>" >&2; exit 1; }
-LOCK="$WS/qa/.stack-lock"
-until mkdir "$LOCK" 2>/dev/null; do
-  holder=$(cat "$LOCK/pid" 2>/dev/null || true)
+LOCK="$WS/qa/.stack.lock"
+until (set -C; echo $$ > "$LOCK") 2>/dev/null; do
+  holder=$(cat "$LOCK" 2>/dev/null || true)
   if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null &&
-     [[ "$(cat "$LOCK/pid" 2>/dev/null)" == "$holder" ]]; then rm -rf "$LOCK"; continue; fi
+     [[ "$(cat "$LOCK" 2>/dev/null)" == "$holder" ]]; then rm -f "$LOCK"; continue; fi
   sleep 2
 done
-echo $$ > "$LOCK/pid"
-trap 'rm -rf "$LOCK"' EXIT
+trap 'rm -f "$LOCK"' EXIT
 "$@"
