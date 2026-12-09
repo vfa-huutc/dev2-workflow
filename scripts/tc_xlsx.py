@@ -22,6 +22,7 @@ templates/Testcase_template.xlsx); a project with another template passes --layo
   uv run tc_xlsx.py relabel <template.xlsx> <out.xlsx> --lang en[,ja,vi,ko] [--layout L]   (header language variant)
   uv run tc_xlsx.py layout                                               -> print the default layout JSON
   uv run tc_xlsx.py coverage <cases.json> [--na coverage.md] [--trace trace.json] -> spec item × kind matrix; exit 1 on gaps
+  uv run tc_xlsx.py lint     <cases.json> [--qa qa.json]  -> duplicate content, assumption without Q id, unknown Q id; exit 1
 
 cases.json: {"sheet": "Testcase_Buy", "cases": [{"id": "TC-buy-0001", "large", "medium", "small", "pre", "data",
   "steps", "expected": ["...", "..."], "trace": "S-...; Q-003", "kind": "happy|edge|boundary|negative", "obsolete": false}]}
@@ -553,11 +554,37 @@ def coverage(cases_path, na_path=None, trace_path=None):
     if unknown_trace:
         print(f"\nunknown spec trace ids: {', '.join(unknown_trace)}")
     if gaps:
-        print(f"\ngaps (add cases, or justify in coverage.md as '- <item> <kind>: n/a — reason'):")
+        print("\ngaps (add cases, or justify in coverage.md as '- <item> <kind>: n/a — reason'):")
         for i, k in gaps:
             print(f"  {i} {k}")
     print(f"\ncoverage: {len(items)} spec items, {len(cases)} cases, {len(gaps)} gaps, {len(no_kind)} unlabelled")
     return 1 if gaps or no_kind or no_trace or unknown_trace or not items else 0
+
+
+FEATURE_Q = re.compile(r"(?<!plan:)\bQ-\d+\b")
+
+
+def lint(cases_path, qa_path=None):
+    """Mechanical case checks the auditor no longer spends judgment on: same content under two ids, an assumption
+    case citing no feature question, a feature question id that is not in qa.json. Exit 1 on any finding."""
+    data = json.loads(Path(cases_path).read_text())
+    validate_cases(data, require_expected=False)
+    cases = [c for c in data["cases"] if not c.get("obsolete")]
+    norm = lambda v: re.sub(r"\s+", " ", "\n".join(v) if isinstance(v, list) else str(v or "")).strip().lower()
+    groups = {}
+    for c in cases:
+        groups.setdefault(tuple(norm(c.get(k)) for k in ("pre", "data", "steps", "expected")), []).append(c["id"])
+    findings = [f"duplicate content: {', '.join(ids)}" for ids in groups.values() if len(ids) > 1]
+    findings += [f"assumption without a feature question in trace: {c['id']}" for c in cases
+                 if c.get("assumption") and not FEATURE_Q.search(c.get("trace", ""))]
+    if qa_path:
+        known = {q.get("no") for q in json.loads(Path(qa_path).read_text()).get("questions", [])}
+        findings += [f"unknown question {q} in trace: {c['id']}" for c in cases
+                     for q in dict.fromkeys(FEATURE_Q.findall(c.get("trace", ""))) if q not in known]
+    for f in findings:
+        print(f)
+    print(f"lint: {len(cases)} cases, {len(findings)} findings")
+    return 1 if findings else 0
 
 
 def relabel(template, out, langs, L):
@@ -591,6 +618,7 @@ def main(argv=None):
     rl = sub.add_parser("relabel"); rl.add_argument("template"); rl.add_argument("out"); rl.add_argument("--lang", required=True)
     sub.add_parser("layout")
     cv = sub.add_parser("coverage"); cv.add_argument("cases"); cv.add_argument("--na"); cv.add_argument("--trace")
+    ln = sub.add_parser("lint"); ln.add_argument("cases"); ln.add_argument("--qa")
     for sp in (w, r, rd, rl, im):
         sp.add_argument("--layout")
     a = p.parse_args(argv)
@@ -598,6 +626,8 @@ def main(argv=None):
         return print(json.dumps(DEFAULT_LAYOUT, indent=1))
     if a.cmd == "coverage":
         sys.exit(coverage(a.cases, a.na, a.trace))
+    if a.cmd == "lint":
+        sys.exit(lint(a.cases, a.qa))
     L = load_layout(a.layout)
     if a.cmd == "write":
         write(a.cases, a.out, a.template, L, a.project)

@@ -1,6 +1,5 @@
 """Local impact, proposal/review and manual closure contracts; never applies patches."""
 import copy
-from pathlib import Path
 from contracts import case_revision, content_hash, SPEC_ID
 
 CATEGORIES = ('product_defect', 'test_defect', 'spec_ambiguity', 'environment_blocked', 'manual')

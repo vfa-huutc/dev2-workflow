@@ -5,7 +5,6 @@
 """Local workflow CLI. Python only; never dispatches a skill or starts an application."""
 import argparse
 import json
-from pathlib import Path
 from contracts import read_json
 from workflow import Workflow
 import task_lifecycle as lifecycle

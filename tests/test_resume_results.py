@@ -339,7 +339,6 @@ class ResumeResultsTests(JourneyFixture):
         self.assertEqual(self.flow.plan('affected')['selected'], ['TC-mock-0001', 'TC-mock-0002'])
 
     def test_retired_run_keeps_its_failure_visible(self):
-        import task_lifecycle as lifecycle
         self.prepare(); run = self.run_mock(failed=('TC-mock-0001',))
         self.flow.retire_run(run, 'qa', 'Environment was wrong')
         current = self.current()

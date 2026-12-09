@@ -60,6 +60,8 @@ Legacy feature: then `uv run PLUGIN/scripts/status.py set qa/<feature> testcase-
 4. Write working `qa/<feature>/cases.json`, then check coverage against the current normalized spec — fix every gap
    (add cases or justify n/a) until it exits 0:
    `uv run PLUGIN/scripts/tc_xlsx.py coverage qa/<feature>/cases.json --na qa/<feature>/coverage.md --trace <current-spec.json | qa/<feature>/trace.json>`.
+   Then fix every lint finding (same content under two ids, assumption with no `Q-` id, `Q-` id not in `qa.json`) until it exits 0:
+   `uv run PLUGIN/scripts/tc_xlsx.py lint qa/<feature>/cases.json [--qa qa/<feature>/qa.json]`.
    Engine task: finalize below performs the authoritative export. Legacy feature:
    `uv run PLUGIN/scripts/tc_xlsx.py write qa/<feature>/cases.json qa/<feature>/Testcase_<feature>.xlsx --project "<config.project>"`
    (add `--template <config.testcase_template>` and `--layout <config.testcase_layout>` when set). Custom template/layout

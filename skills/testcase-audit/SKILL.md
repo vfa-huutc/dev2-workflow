@@ -11,6 +11,8 @@ If cases are not finalized, ingest/finalize first. Resolve the original spec/dum
 `task.json.inputs.spec` snapshot; never hardcode `spec/dump/sheets/` after a spec update. An imported set with no spec:
 audit against the screens and code the dev names, and say so in `audit.md`.
 
+0. Run `uv run PLUGIN/scripts/tc_xlsx.py lint <finalized cases.json> [--qa qa.json]`; exit 1 → send the findings back to
+   testcase-gen and finalize again before dispatching: the auditor's time goes to what no script can decide.
 1. **Mandatory separate agent** (conventions: independent reviews) — never audit inline in this session.
    Dispatch the **testcase-auditor** agent (fresh context) (this plugin's `agents/testcase-auditor.md`) with: the current picked spec sheet
    dump files/source copies from that snapshot (`spec/dump/sheets/…` for the sheets listed in `analysis.md`) or the other spec source files in `spec/`, spec images, finalized `cases.json`,

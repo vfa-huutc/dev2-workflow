@@ -128,6 +128,23 @@ def main():
     with contextlib.redirect_stdout(out_):
         assert tc_xlsx.coverage(d / "cov.json", d / "coverage.md", d / "trace.json") == 1
     assert "S-01-03 happy" in out_.getvalue()
+    # lint: mechanical checks taken off the auditor
+    lc = {"cases": [{"id": "a", "steps": "Open  list", "expected": ["3 rows"], "trace": "S-01-01"},
+                    {"id": "b", "steps": "open list", "expected": ["3 rows"], "trace": "S-01-02"},
+                    {"id": "c", "steps": "x", "expected": ["y"], "trace": "S-01-01; plan:Q-009", "assumption": True},
+                    {"id": "d", "steps": "z", "expected": ["w"], "trace": "S-01-01; Q-002", "assumption": True},
+                    {"id": "e", "steps": "open list", "expected": ["3 rows"], "obsolete": True}]}
+    (d / "lint.json").write_text(json.dumps(lc)); (d / "qa.json").write_text(json.dumps({"questions": [{"no": "Q-001"}]}))
+    out_ = io.StringIO()
+    with contextlib.redirect_stdout(out_):
+        assert tc_xlsx.lint(d / "lint.json", d / "qa.json") == 1
+    text = out_.getvalue()
+    assert "duplicate content: a, b" in text and "assumption without a feature question in trace: c" in text, text
+    assert "unknown question Q-002 in trace: d" in text and "findings" in text and ", e" not in text, text
+    lc["cases"] = [lc["cases"][0], {**lc["cases"][3], "trace": "S-01-01; Q-001"}]
+    (d / "lint.json").write_text(json.dumps(lc))
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert tc_xlsx.lint(d / "lint.json", d / "qa.json") == 0
     # import: a hand-written team sheet (merged large item, blank medium) gets stable ids in a hidden column
     team = openpyxl.Workbook(); ws = team.active; ws.title = "TC"
     ws["B4"], ws["C4"], ws["D4"], ws["H4"] = "Screen A", "Params", "missing id", "- Error CO-990"

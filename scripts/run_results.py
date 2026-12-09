@@ -23,7 +23,7 @@ before collect; a case in two chunks is refused, and a pw-report.json not made f
 meta.json (optional): {"feature", "round", "dump_date", "commits": {"FE": "...", "BE": "..."}} kept under run_metadata
 (and aliased at the top level for older readers); it can never set a result key such as only or verifier.
 """
-import argparse, base64, hashlib, html, json, os, re, shutil, subprocess, sys, uuid
+import argparse, base64, hashlib, html, json, os, re, shutil, subprocess, uuid
 from urllib.parse import quote
 from pathlib import Path
 from contracts import atomic_write_json, case_revision, content_hash, safe_path, validate_cases

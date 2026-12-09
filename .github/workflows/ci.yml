@@ -1,0 +1,42 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: ruff
+        run: uvx ruff check --isolated --select F,E9 scripts tests
+      - name: tests
+        run: |
+          for t in tests/test_*.py; do echo "== $t"; uv run -q --with openpyxl python -B "$t"; done
+          bash tests/test_deploy.sh
+          bash tests/test_pw_lock.sh
+          node tests/test_report_auth.mjs
+
+  golden-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: prompt changes need a golden-check result
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          changed=$(git diff --name-only "$BASE" HEAD -- skills agents)
+          [ -z "$changed" ] && exit 0
+          echo "$changed"
+          printf '%s\n' "$BODY" | grep -qiE '^golden-check: *(recall|n/a)' && exit 0
+          echo "::error::skills/ or agents/ changed: add a 'golden-check: recall … audit_catch … rev …' line (or 'golden-check: n/a — <reason>') to the PR description"
+          exit 1

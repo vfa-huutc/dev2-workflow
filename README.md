@@ -156,11 +156,17 @@ tests/                test_<script>.py per script plus engine journeys (workflow
 ## Develop
 
 ```bash
+uvx ruff check --isolated --select F,E9 scripts tests
 for t in tests/test_*.py; do python3 -B "$t"; done; bash tests/test_deploy.sh; bash tests/test_pw_lock.sh; node tests/test_report_auth.mjs
 ```
 
+CI (`.github/workflows/ci.yml`) runs the same on every push and pull request.
+
 Plugin regression eval (after changing any skill prompt): `/dev2-workflow:golden-check run` in a project with a frozen golden
-case (`golden-check freeze` once, from a trusted manual test case file). `claude plugin eval` does not fit this check: it has
+case (`golden-check freeze` once, from a trusted manual test case file). Golden cases hold client specs, so they stay in
+the workspace and CI can't run them: a pull request that changes `skills/` or `agents/` must carry a
+`golden-check: recall … audit_catch … rev …` line (or `golden-check: n/a — <reason>`) in its description, or CI fails.
+Prompt changes therefore go through a pull request, not a direct push to `main`. `claude plugin eval` does not fit this check: it has
 no script graders, and its runs start in an empty sandbox that can't hold client specs or read the workspace.
 
 ## Credits

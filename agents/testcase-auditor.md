@@ -39,7 +39,8 @@ Report, each with the case id or spec ref, the quoted spec cell(s) as evidence, 
    data label that misstates what the case tests.
 4. **Not traceable**: case whose behaviour is not in the spec and not marked as an assumption (`assumption: true` + Q id),
    or a trace whose id is ambiguous (e.g. a `Q-nnn` that exists both in a DM plan and in the feature's `qa.json`).
-5. **Duplicates**.
+5. **Duplicates** in meaning only: `tc_xlsx.py lint` already rejects identical content, an assumption with no `Q-` id
+   and a `Q-` id missing from `qa.json` before you run, so don't spend findings on those.
 6. **Checklist gaps**: common-case checklist items applicable to a process but missing.
 7. **Coverage rules** (kinds happy / boundary / edge / negative): for every limit in the spec (number, amount, length,
    count, date, time, id, format) check the boundary trio just below / at / just above exists, using the smallest unit

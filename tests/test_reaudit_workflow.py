@@ -6,7 +6,7 @@ import json
 import unittest
 from test_workflow import JourneyFixture
 import test_task_lifecycle as lifecycle_fixtures
-from contracts import atomic_write_json, case_revision
+from contracts import atomic_write_json
 import task_lifecycle as lifecycle
 import workflow_cli
 
